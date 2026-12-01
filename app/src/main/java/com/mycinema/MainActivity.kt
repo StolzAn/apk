@@ -32,8 +32,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -148,6 +148,11 @@ data class GitHubConfig(
         "https://raw.githubusercontent.com/${owner.trim()}/${repo.trim()}/${branch.trim().ifBlank { "main" }}/${filePath.trimStart('/')}"
 }
 
+private sealed class PosterTarget {
+    data class SingleItem(val item: VideoItem) : PosterTarget()
+    data class Series(val seriesName: String, val episodeIds: Set<String>, val posterKeyId: String) : PosterTarget()
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -187,6 +192,8 @@ fun CinemaApp() {
     var catalog by remember {
         mutableStateOf(loadInitialCatalog(context, prefs.getString("cached_catalog", null)))
     }
+    var posterRevision by remember { mutableIntStateOf(0) }
+    var posterTarget by remember { mutableStateOf<PosterTarget?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
 
@@ -226,10 +233,77 @@ fun CinemaApp() {
                 }
                 val parsed = parseCatalogJson(jsonText)
                 catalog = parsed
+                posterRevision++
                 prefs.edit().putString("cached_catalog", jsonText).apply()
                 statusMessage = "Каталог обновлён (${parsed.size})"
             } catch (e: Exception) {
                 statusMessage = "Ошибка загрузки: ${e.localizedMessage ?: "нет сети"}"
+            } finally {
+                isSyncing = false
+            }
+        }
+    }
+
+    val existingPosterPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        val target = posterTarget
+        posterTarget = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+
+        if (!ghConfig.isValid) {
+            statusMessage = "Сначала заполните токен и настройки GitHub"
+            return@rememberLauncherForActivityResult
+        }
+
+        scope.launch {
+            isSyncing = true
+            statusMessage = "Загрузка постера в GitHub..."
+            try {
+                val (updatedList, label) = withContext(Dispatchers.IO) {
+                    val jpegBytes = compressPosterUri(context, uri)
+                    when (target) {
+                        is PosterTarget.SingleItem -> {
+                            val posterPath = "posters/${target.item.id}.jpg"
+                            uploadBinaryFileToGitHub(
+                                cfg = ghConfig,
+                                filePath = posterPath,
+                                bytes = jpegBytes,
+                                commitMessage = "Update poster for ${target.item.title}"
+                            )
+                            val newUrl = ghConfig.rawUrlFor(posterPath)
+                            val nextList = updateCatalogInGitHub(ghConfig, catalog) { items ->
+                                items.map { if (it.id == target.item.id) it.copy(posterUrl = newUrl) else it }
+                            }
+                            nextList to target.item.title
+                        }
+
+                        is PosterTarget.Series -> {
+                            val posterPath = "posters/series_${target.posterKeyId}.jpg"
+                            uploadBinaryFileToGitHub(
+                                cfg = ghConfig,
+                                filePath = posterPath,
+                                bytes = jpegBytes,
+                                commitMessage = "Update poster for series ${target.seriesName}"
+                            )
+                            val newUrl = ghConfig.rawUrlFor(posterPath)
+                            val nextList = updateCatalogInGitHub(ghConfig, catalog) { items ->
+                                items.map { if (it.id in target.episodeIds) it.copy(posterUrl = newUrl) else it }
+                            }
+                            nextList to target.seriesName
+                        }
+                    }
+                }
+                catalog = updatedList
+                posterRevision++
+                if (selectedVideo != null) {
+                    selectedVideo = updatedList.find { it.id == selectedVideo!!.id }
+                }
+                val serialized = JSONArray(updatedList.map { it.toJson() }).toString()
+                prefs.edit().putString("cached_catalog", serialized).apply()
+                statusMessage = "Постер обновлён: $label"
+            } catch (e: Exception) {
+                statusMessage = "Ошибка обновления постера: ${e.localizedMessage ?: "ошибка"}"
             } finally {
                 isSyncing = false
             }
@@ -299,9 +373,10 @@ fun CinemaApp() {
                                         newItem.posterUrl
                                     }
                                     val itemWithPoster = newItem.copy(posterUrl = finalPosterUrl)
-                                    pushNewItemToGitHub(ghConfig, catalog, itemWithPoster)
+                                    updateCatalogInGitHub(ghConfig, catalog) { items -> items + itemWithPoster }
                                 }
                                 catalog = updatedList
+                                posterRevision++
                                 val serialized = JSONArray(updatedList.map { it.toJson() }).toString()
                                 prefs.edit().putString("cached_catalog", serialized).apply()
                                 statusMessage = "Добавлено в GitHub: ${newItem.title}"
@@ -341,7 +416,6 @@ fun CinemaApp() {
                             Spacer(Modifier.height(4.dp))
                         }
 
-                        // Строка логотипа и кнопок действий
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -462,7 +536,6 @@ fun CinemaApp() {
                             catOk && searchOk
                         }
 
-                        // Сетка занимает всё оставшееся место и прокручивается
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -492,9 +565,14 @@ fun CinemaApp() {
                                                 subtitle = "Сезон ${ep.season} · Серия ${ep.episode}" +
                                                     if (ep.id in watched) "  ✓" else "",
                                                 posterUrl = ep.posterUrl,
+                                                posterRevision = posterRevision,
                                                 highlight = ep.id in watched,
                                                 newYearMode = newYearActive,
-                                                onClick = { selectedVideo = ep }
+                                                onClick = { selectedVideo = ep },
+                                                onChangePoster = {
+                                                    posterTarget = PosterTarget.SingleItem(ep)
+                                                    existingPosterPicker.launch("image/*")
+                                                }
                                             )
                                         }
                                     }
@@ -528,13 +606,24 @@ fun CinemaApp() {
                                                 val eps = seriesGroups[seriesName].orEmpty()
                                                 val watchedCount = eps.count { it.id in watched }
                                                 val seriesPoster = eps.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl.orEmpty()
+                                                val keyId = eps.firstOrNull()?.id?.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                                    ?: seriesName.hashCode().toString()
                                                 VideoCard(
                                                     title = seriesName,
                                                     subtitle = "Сериал · ${eps.size} сер. (✓ $watchedCount)",
                                                     posterUrl = seriesPoster,
+                                                    posterRevision = posterRevision,
                                                     highlight = watchedCount == eps.size && eps.isNotEmpty(),
                                                     newYearMode = newYearActive,
-                                                    onClick = { selectedSeries = seriesName }
+                                                    onClick = { selectedSeries = seriesName },
+                                                    onChangePoster = {
+                                                        posterTarget = PosterTarget.Series(
+                                                            seriesName = seriesName,
+                                                            episodeIds = eps.map { it.id }.toSet(),
+                                                            posterKeyId = keyId
+                                                        )
+                                                        existingPosterPicker.launch("image/*")
+                                                    }
                                                 )
                                             }
                                             items(films, key = { it.id }) { film ->
@@ -543,9 +632,14 @@ fun CinemaApp() {
                                                     subtitle = film.categories.joinToString(", ") +
                                                         if (film.id in watched) "  ✓" else "",
                                                     posterUrl = film.posterUrl,
+                                                    posterRevision = posterRevision,
                                                     highlight = film.id in watched,
                                                     newYearMode = newYearActive,
-                                                    onClick = { selectedVideo = film }
+                                                    onClick = { selectedVideo = film },
+                                                    onChangePoster = {
+                                                        posterTarget = PosterTarget.SingleItem(film)
+                                                        existingPosterPicker.launch("image/*")
+                                                    }
                                                 )
                                             }
                                         }
@@ -588,16 +682,18 @@ fun CinemaApp() {
 }
 
 @Composable
-private fun rememberRemoteImage(url: String): ImageBitmap? {
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(url) {
+private fun rememberRemoteImage(url: String, revision: Int = 0): ImageBitmap? {
+    var bitmap by remember(url, revision) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(url, revision) {
         if (url.isBlank()) {
             bitmap = null
             return@LaunchedEffect
         }
         bitmap = withContext(Dispatchers.IO) {
             runCatching {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                val sep = if ('?' in url) '&' else '?'
+                val finalUrl = if (revision > 0) "$url${sep}rev=$revision" else url
+                val conn = (URL(finalUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 8000
                     readTimeout = 8000
                 }
@@ -808,11 +904,13 @@ private fun VideoCard(
     title: String,
     subtitle: String,
     posterUrl: String,
+    posterRevision: Int = 0,
     highlight: Boolean,
     newYearMode: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onChangePoster: (() -> Unit)? = null
 ) {
-    val posterBitmap = rememberRemoteImage(posterUrl)
+    val posterBitmap = rememberRemoteImage(posterUrl, posterRevision)
 
     Box(
         modifier = Modifier
@@ -844,6 +942,22 @@ private fun VideoCard(
                     )
                 } else {
                     Text("▶", color = Gold, fontSize = 34.sp)
+                }
+
+                if (onChangePoster != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Bg.copy(alpha = 0.82f))
+                            .border(1.dp, Gold.copy(alpha = 0.65f), CircleShape)
+                            .clickable(onClick = onChangePoster),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("🖼", fontSize = 13.sp)
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -1245,10 +1359,10 @@ private fun uploadBinaryFileToGitHub(
     }
 }
 
-private fun pushNewItemToGitHub(
+private fun updateCatalogInGitHub(
     cfg: GitHubConfig,
     currentItems: List<VideoItem>,
-    newItem: VideoItem
+    transform: (List<VideoItem>) -> List<VideoItem>
 ): List<VideoItem> {
     val cleanPath = cfg.path.trim().trimStart('/')
     val apiUrl = "https://api.github.com/repos/${cfg.owner.trim()}/${cfg.repo.trim()}/contents/$cleanPath"
@@ -1272,12 +1386,12 @@ private fun pushNewItemToGitHub(
         }
     }
 
-    val updatedList = remoteItems + newItem
+    val updatedList = transform(remoteItems)
     val updatedJson = JSONArray(updatedList.map { it.toJson() }).toString(2)
     val base64Content = Base64.encodeToString(updatedJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
     val putPayload = JSONObject().apply {
-        put("message", "Add ${newItem.title}")
+        put("message", "Update catalog.json")
         put("content", base64Content)
         put("branch", cfg.branch.trim().ifBlank { "main" })
         if (sha != null) put("sha", sha)
