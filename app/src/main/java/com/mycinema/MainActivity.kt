@@ -10,6 +10,11 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,12 +28,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,12 +51,16 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
 import java.util.UUID
+import kotlin.math.cos
+import kotlin.math.sin
 
 private val Bg = Color(0xFF10090C)
 private val Panel = Color(0xFF211116)
 private val Burgundy = Color(0xFF741D32)
 private val Gold = Color(0xFFE0AE68)
 private val PineGreen = Color(0xFF1E4D2B)
+private val SnowWhite = Color(0xFFF3F7FA)
+private val SnowShadow = Color(0xFFD5E2EC)
 private val TextMain = Color(0xFFF7EDE8)
 private val Muted = Color(0xFFB9A5A5)
 
@@ -275,186 +287,217 @@ fun CinemaApp() {
             }
 
             else -> {
-                Column(
-                    Modifier
+                Box(
+                    modifier = Modifier
                         .fillMaxSize()
                         .background(Bg)
-                        .padding(horizontal = 28.dp, vertical = 18.dp)
                 ) {
+                    // Фоновые снежинки на весь экран
                     if (newYearActive) {
-                        NewYearGarlandBar()
-                        Spacer(Modifier.height(8.dp))
+                        SnowflakesBackground(modifier = Modifier.fillMaxSize())
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(
+                                start = 28.dp,
+                                end = 28.dp,
+                                top = 14.dp,
+                                bottom = if (newYearActive) 34.dp else 18.dp
+                            )
                     ) {
                         if (newYearActive) {
-                            Text("🎄 ", fontSize = 24.sp)
+                            NewYearGarlandBar()
+                            Spacer(Modifier.height(6.dp))
                         }
-                        Text("MY", color = Gold, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        Text(" CINEMA", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
 
-                        Spacer(Modifier.width(16.dp))
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            placeholder = { Text("Поиск...", color = Muted, fontSize = 14.sp) },
-                            modifier = Modifier.width(220.dp)
-                        )
-
-                        Spacer(Modifier.weight(1f))
-
-                        Button(
-                            onClick = { showAddScreen = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = Burgundy)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("+ Добавить")
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = { refreshFromGitHub() }) {
-                            Text(if (isSyncing) "..." else "↻", color = Gold)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = { showSettingsDialog = true }) {
-                            Text("GitHub", color = TextMain)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
-                                if (pool.isNotEmpty()) selectedVideo = pool.random()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (newYearActive) PineGreen else Burgundy
+                            if (newYearActive) {
+                                ChristmasTreeGraphic(
+                                    modifier = Modifier
+                                        .size(width = 34.dp, height = 42.dp)
+                                        .padding(end = 8.dp)
+                                )
+                            }
+                            Text("MY", color = Gold, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text(" CINEMA", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+
+                            Spacer(Modifier.width(16.dp))
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                placeholder = { Text("Поиск...", color = Muted, fontSize = 14.sp) },
+                                modifier = Modifier.width(220.dp)
                             )
-                        ) {
-                            Text("↝ Случайно")
-                        }
-                    }
 
-                    if (statusMessage != null) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(statusMessage!!, color = Gold, fontSize = 13.sp)
-                    }
+                            Spacer(Modifier.weight(1f))
 
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState())
-                    ) {
-                        categories.forEach { category ->
-                            val active = selectedCategory == category && selectedSeries == null
-                            val isNYTab = category == "С Новым Годом!"
+                            Button(
+                                onClick = { showAddScreen = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = Burgundy)
+                            ) {
+                                Text("+ Добавить")
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = { refreshFromGitHub() }) {
+                                Text(if (isSyncing) "..." else "↻", color = Gold)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = { showSettingsDialog = true }) {
+                                Text("GitHub", color = TextMain)
+                            }
+                            Spacer(Modifier.width(8.dp))
                             Button(
                                 onClick = {
-                                    selectedSeries = null
-                                    selectedCategory = category
+                                    val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
+                                    if (pool.isNotEmpty()) selectedVideo = pool.random()
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = when {
-                                        active && isNYTab -> PineGreen
-                                        active -> Burgundy
-                                        isNYTab -> Color(0xFF17311E)
-                                        else -> Panel
-                                    },
-                                    contentColor = if (active || isNYTab) Gold else TextMain
+                                    containerColor = if (newYearActive) PineGreen else Burgundy
                                 )
                             ) {
-                                Text(if (isNYTab) "🎄 $category" else category)
+                                Text("↝ Случайно")
                             }
                         }
-                    }
 
-                    Spacer(Modifier.height(14.dp))
-
-                    val q = normalizeSearch(searchQuery)
-                    val filtered = catalog.filter { item ->
-                        val catOk = selectedCategory == "Главная" || selectedCategory in item.categories
-                        val searchOk = q.isEmpty() ||
-                            normalizeSearch(item.title).contains(q) ||
-                            normalizeSearch(item.seriesTitle).contains(q) ||
-                            normalizeSearch(item.description).contains(q) ||
-                            item.categories.any { normalizeSearch(it).contains(q) }
-                        catOk && searchOk
-                    }
-
-                    if (selectedSeries != null) {
-                        val episodes = filtered
-                            .filter { it.type == "episode" && it.seriesTitle == selectedSeries }
-                            .sortedWith(compareBy({ it.season }, { it.episode }))
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = { selectedSeries = null }) { Text("← К каталогу") }
-                            Spacer(Modifier.width(12.dp))
-                            Text(selectedSeries!!, color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        if (statusMessage != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(statusMessage!!, color = Gold, fontSize = 13.sp)
                         }
+
                         Spacer(Modifier.height(12.dp))
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(210.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            modifier = Modifier.fillMaxSize()
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
-                            items(episodes) { ep ->
-                                VideoCard(
-                                    title = ep.title.ifBlank { "Серия ${ep.episode}" },
-                                    subtitle = "Сезон ${ep.season} · Серия ${ep.episode}" +
-                                        if (ep.id in watched) "  ✓" else "",
-                                    highlight = ep.id in watched,
-                                    onClick = { selectedVideo = ep }
-                                )
+                            categories.forEach { category ->
+                                val active = selectedCategory == category && selectedSeries == null
+                                val isNYTab = category == "С Новым Годом!"
+                                Button(
+                                    onClick = {
+                                        selectedSeries = null
+                                        selectedCategory = category
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = when {
+                                            active && isNYTab -> PineGreen
+                                            active -> Burgundy
+                                            isNYTab -> Color(0xFF17311E)
+                                            else -> Panel
+                                        },
+                                        contentColor = if (active || isNYTab) Gold else TextMain
+                                    )
+                                ) {
+                                    Text(if (isNYTab) "❄ $category" else category)
+                                }
                             }
                         }
-                    } else {
-                        // Группируем серии одного сериала в одну карточку, фильмы оставляем отдельно
-                        val films = filtered.filter { it.type != "episode" }
-                        val seriesGroups = filtered.filter { it.type == "episode" }
-                            .groupBy { it.seriesTitle }
 
-                        Text(
-                            text = if (selectedCategory == "С Новым Годом!") "🎄 С Новым Годом!" else selectedCategory,
-                            color = if (selectedCategory == "С Новым Годом!") Gold else TextMain,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
 
-                        if (films.isEmpty() && seriesGroups.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("Ничего не найдено. Нажмите «+ Добавить» для пополнения каталога.", color = Muted)
+                        val q = normalizeSearch(searchQuery)
+                        val filtered = catalog.filter { item ->
+                            val catOk = selectedCategory == "Главная" || selectedCategory in item.categories
+                            val searchOk = q.isEmpty() ||
+                                normalizeSearch(item.title).contains(q) ||
+                                normalizeSearch(item.seriesTitle).contains(q) ||
+                                normalizeSearch(item.description).contains(q) ||
+                                item.categories.any { normalizeSearch(it).contains(q) }
+                            catOk && searchOk
+                        }
+
+                        if (selectedSeries != null) {
+                            val episodes = filtered
+                                .filter { it.type == "episode" && it.seriesTitle == selectedSeries }
+                                .sortedWith(compareBy({ it.season }, { it.episode }))
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Button(onClick = { selectedSeries = null }) { Text("← К каталогу") }
+                                Spacer(Modifier.width(12.dp))
+                                Text(selectedSeries!!, color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             }
-                        } else {
+                            Spacer(Modifier.height(12.dp))
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(210.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                items(seriesGroups.keys.toList()) { seriesName ->
-                                    val eps = seriesGroups[seriesName].orEmpty()
-                                    val watchedCount = eps.count { it.id in watched }
+                                items(episodes) { ep ->
                                     VideoCard(
-                                        title = seriesName,
-                                        subtitle = "Сериал · ${eps.size} сер. (просмотрено $watchedCount)",
-                                        highlight = watchedCount == eps.size && eps.isNotEmpty(),
-                                        onClick = { selectedSeries = seriesName }
-                                    )
-                                }
-                                items(films) { film ->
-                                    VideoCard(
-                                        title = film.title,
-                                        subtitle = film.categories.joinToString(", ") +
-                                            if (film.id in watched) "  ✓" else "",
-                                        highlight = film.id in watched,
-                                        onClick = { selectedVideo = film }
+                                        title = ep.title.ifBlank { "Серия ${ep.episode}" },
+                                        subtitle = "Сезон ${ep.season} · Серия ${ep.episode}" +
+                                            if (ep.id in watched) "  ✓" else "",
+                                        highlight = ep.id in watched,
+                                        newYearMode = newYearActive,
+                                        onClick = { selectedVideo = ep }
                                     )
                                 }
                             }
+                        } else {
+                            val films = filtered.filter { it.type != "episode" }
+                            val seriesGroups = filtered.filter { it.type == "episode" }
+                                .groupBy { it.seriesTitle }
+
+                            Text(
+                                text = if (selectedCategory == "С Новым Годом!") "❄ С Новым Годом!" else selectedCategory,
+                                color = if (selectedCategory == "С Новым Годом!") Gold else TextMain,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(10.dp))
+
+                            if (films.isEmpty() && seriesGroups.isEmpty()) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("Ничего не найдено. Нажмите «+ Добавить» для пополнения каталога.", color = Muted)
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(210.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(seriesGroups.keys.toList()) { seriesName ->
+                                        val eps = seriesGroups[seriesName].orEmpty()
+                                        val watchedCount = eps.count { it.id in watched }
+                                        VideoCard(
+                                            title = seriesName,
+                                            subtitle = "Сериал · ${eps.size} сер. (просмотрено $watchedCount)",
+                                            highlight = watchedCount == eps.size && eps.isNotEmpty(),
+                                            newYearMode = newYearActive,
+                                            onClick = { selectedSeries = seriesName }
+                                        )
+                                    }
+                                    items(films) { film ->
+                                        VideoCard(
+                                            title = film.title,
+                                            subtitle = film.categories.joinToString(", ") +
+                                                if (film.id in watched) "  ✓" else "",
+                                            highlight = film.id in watched,
+                                            newYearMode = newYearActive,
+                                            onClick = { selectedVideo = film }
+                                        )
+                                    }
+                                }
+                            }
                         }
+                    }
+
+                    // Нижний сугроб по краю экрана
+                    if (newYearActive) {
+                        BottomSnowdrift(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(34.dp)
+                        )
                     }
                 }
             }
@@ -480,6 +523,65 @@ fun CinemaApp() {
     }
 }
 
+/**
+ * Векторная ёлочка на Canvas со звездой и шариками
+ */
+@Composable
+private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+
+        // Ствол
+        drawRect(
+            color = Color(0xFF5C3A21),
+            topLeft = Offset(cx - w * 0.11f, h * 0.80f),
+            size = androidx.compose.ui.geometry.Size(w * 0.22f, h * 0.18f)
+        )
+
+        // Нижний ярус хвои
+        val tier1 = Path().apply {
+            moveTo(cx, h * 0.36f)
+            lineTo(w * 0.06f, h * 0.82f)
+            lineTo(w * 0.94f, h * 0.82f)
+            close()
+        }
+        drawPath(tier1, color = Color(0xFF174525))
+
+        // Средний ярус хвои
+        val tier2 = Path().apply {
+            moveTo(cx, h * 0.22f)
+            lineTo(w * 0.14f, h * 0.62f)
+            lineTo(w * 0.86f, h * 0.62f)
+            close()
+        }
+        drawPath(tier2, color = Color(0xFF1F5C32))
+
+        // Верхний ярус хвои
+        val tier3 = Path().apply {
+            moveTo(cx, h * 0.10f)
+            lineTo(w * 0.23f, h * 0.42f)
+            lineTo(w * 0.77f, h * 0.42f)
+            close()
+        }
+        drawPath(tier3, color = Color(0xFF28733F))
+
+        // Звезда на макушке
+        drawCircle(color = Gold, radius = w * 0.10f, center = Offset(cx, h * 0.09f))
+        drawCircle(color = Color(0xFFFFF3B0), radius = w * 0.05f, center = Offset(cx, h * 0.09f))
+
+        // Ёлочные шарики
+        drawCircle(color = Color(0xFFFF4D4D), radius = w * 0.06f, center = Offset(cx - w * 0.14f, h * 0.52f))
+        drawCircle(color = Gold, radius = w * 0.06f, center = Offset(cx + w * 0.16f, h * 0.68f))
+        drawCircle(color = Color(0xFF60A5FA), radius = w * 0.055f, center = Offset(cx - w * 0.22f, h * 0.74f))
+        drawCircle(color = Color(0xFFF472B6), radius = w * 0.055f, center = Offset(cx + w * 0.10f, h * 0.36f))
+    }
+}
+
+/**
+ * Мерцающая гирлянда вверху экрана
+ */
 @Composable
 private fun NewYearGarlandBar() {
     val bulbColors = listOf(
@@ -489,34 +591,155 @@ private fun NewYearGarlandBar() {
         Color(0xFF60A5FA),
         Color(0xFFF472B6)
     )
-    Column(Modifier.fillMaxWidth()) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(22.dp)
-        ) {
-            val count = 18
-            val step = size.width / count
-            for (i in 0 until count) {
-                val x = step * i + step / 2f
-                val y = if (i % 2 == 0) 8.dp.toPx() else 14.dp.toPx()
-                if (i > 0) {
-                    val prevX = step * (i - 1) + step / 2f
-                    val prevY = if ((i - 1) % 2 == 0) 8.dp.toPx() else 14.dp.toPx()
-                    drawLine(
-                        color = Color(0xFF4E4246),
-                        start = Offset(prevX, prevY - 4.dp.toPx()),
-                        end = Offset(x, y - 4.dp.toPx()),
-                        strokeWidth = 2.dp.toPx()
-                    )
-                }
-                drawCircle(
-                    color = bulbColors[i % bulbColors.size],
-                    radius = 5.dp.toPx(),
-                    center = Offset(x, y)
+    val infiniteTransition = rememberInfiniteTransition(label = "garland")
+    val phase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1400),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "garlandPhase"
+    )
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(24.dp)
+    ) {
+        val count = 20
+        val step = size.width / count
+        for (i in 0 until count) {
+            val x = step * i + step / 2f
+            val y = if (i % 2 == 0) 9.dp.toPx() else 15.dp.toPx()
+            if (i > 0) {
+                val prevX = step * (i - 1) + step / 2f
+                val prevY = if ((i - 1) % 2 == 0) 9.dp.toPx() else 15.dp.toPx()
+                drawLine(
+                    color = Color(0xFF4E4246),
+                    start = Offset(prevX, prevY - 4.dp.toPx()),
+                    end = Offset(x, y - 4.dp.toPx()),
+                    strokeWidth = 2.dp.toPx()
+                )
+            }
+            val isEven = i % 2 == 0
+            val brightness = if (isEven) (0.35f + 0.65f * phase) else (1f - 0.65f * phase)
+            val baseColor = bulbColors[i % bulbColors.size]
+
+            // Ореол свечения
+            drawCircle(
+                color = baseColor.copy(alpha = 0.25f * brightness),
+                radius = 9.dp.toPx(),
+                center = Offset(x, y)
+            )
+            // Сама лампочка
+            drawCircle(
+                color = baseColor.copy(alpha = brightness),
+                radius = 4.5.dp.toPx(),
+                center = Offset(x, y)
+            )
+        }
+    }
+}
+
+/**
+ * Кристаллические снежинки на фоне
+ */
+@Composable
+private fun SnowflakesBackground(modifier: Modifier = Modifier) {
+    val flakes = remember {
+        listOf(
+            Triple(0.06f, 0.14f, 11f),
+            Triple(0.18f, 0.34f, 8f),
+            Triple(0.28f, 0.18f, 13f),
+            Triple(0.42f, 0.28f, 9f),
+            Triple(0.55f, 0.15f, 12f),
+            Triple(0.68f, 0.36f, 10f),
+            Triple(0.81f, 0.20f, 14f),
+            Triple(0.92f, 0.32f, 9f),
+            Triple(0.11f, 0.62f, 12f),
+            Triple(0.25f, 0.76f, 9f),
+            Triple(0.39f, 0.58f, 11f),
+            Triple(0.52f, 0.72f, 8f),
+            Triple(0.66f, 0.60f, 13f),
+            Triple(0.79f, 0.78f, 10f),
+            Triple(0.90f, 0.64f, 12f)
+        )
+    }
+
+    Canvas(modifier = modifier) {
+        val flakeColor = SnowWhite.copy(alpha = 0.14f)
+        flakes.forEach { (rx, ry, radiusDp) ->
+            val cx = size.width * rx
+            val cy = size.height * ry
+            val r = radiusDp.dp.toPx()
+
+            for (arm in 0 until 3) {
+                val angle = Math.toRadians((arm * 60).toDouble())
+                val dx = (cos(angle) * r).toFloat()
+                val dy = (sin(angle) * r).toFloat()
+                drawLine(
+                    color = flakeColor,
+                    start = Offset(cx - dx, cy - dy),
+                    end = Offset(cx + dx, cy + dy),
+                    strokeWidth = 1.5.dp.toPx()
                 )
             }
         }
+    }
+}
+
+/**
+ * Волнистый сугроб вдоль нижнего края экрана
+ */
+@Composable
+private fun BottomSnowdrift(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+
+        val backDrift = Path().apply {
+            moveTo(0f, h * 0.45f)
+            quadraticTo(w * 0.18f, h * 0.05f, w * 0.38f, h * 0.38f)
+            quadraticTo(w * 0.62f, h * 0.72f, w * 0.82f, h * 0.20f)
+            quadraticTo(w * 0.92f, h * 0.05f, w, h * 0.32f)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(backDrift, color = SnowShadow.copy(alpha = 0.75f))
+
+        val frontDrift = Path().apply {
+            moveTo(0f, h * 0.58f)
+            quadraticTo(w * 0.25f, h * 0.85f, w * 0.50f, h * 0.42f)
+            quadraticTo(w * 0.75f, h * 0.12f, w, h * 0.52f)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(frontDrift, color = SnowWhite.copy(alpha = 0.92f))
+    }
+}
+
+/**
+ * Снежная шапочка (сугроб) сверху на карточке
+ */
+@Composable
+private fun CardSnowCap(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+
+        val cap = Path().apply {
+            moveTo(0f, 0f)
+            lineTo(w, 0f)
+            lineTo(w, h * 0.55f)
+            quadraticTo(w * 0.82f, h * 0.95f, w * 0.62f, h * 0.50f)
+            quadraticTo(w * 0.42f, h * 0.15f, w * 0.22f, h * 0.68f)
+            quadraticTo(w * 0.10f, h * 0.92f, 0f, h * 0.48f)
+            close()
+        }
+        drawPath(cap, color = SnowWhite.copy(alpha = 0.92f))
     }
 }
 
@@ -525,29 +748,45 @@ private fun VideoCard(
     title: String,
     subtitle: String,
     highlight: Boolean,
+    newYearMode: Boolean,
     onClick: () -> Unit
 ) {
-    Column(
-        Modifier
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
             .background(Panel)
-            .border(1.dp, if (highlight) Gold.copy(alpha = 0.5f) else Color.Transparent)
+            .border(
+                width = 1.dp,
+                color = if (highlight) Gold.copy(alpha = 0.6f) else Color.Transparent,
+                shape = RoundedCornerShape(8.dp)
+            )
             .clickable(onClick = onClick)
             .focusable()
-            .padding(14.dp)
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(108.dp)
-                .background(Burgundy),
-            contentAlignment = Alignment.Center
-        ) {
-            Text("▶", color = Gold, fontSize = 36.sp)
+        Column(Modifier.padding(14.dp)) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(108.dp)
+                    .background(Burgundy),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("▶", color = Gold, fontSize = 36.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(title, color = TextMain, fontWeight = FontWeight.Bold, maxLines = 2)
+            Spacer(Modifier.height(4.dp))
+            Text(subtitle, color = if (highlight) Gold else Muted, fontSize = 12.sp)
         }
-        Spacer(Modifier.height(8.dp))
-        Text(title, color = TextMain, fontWeight = FontWeight.Bold, maxLines = 2)
-        Spacer(Modifier.height(4.dp))
-        Text(subtitle, color = if (highlight) Gold else Muted, fontSize = 12.sp)
+
+        if (newYearMode) {
+            CardSnowCap(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(14.dp)
+            )
+        }
     }
 }
 
@@ -564,7 +803,7 @@ private fun AddVideoScreen(
     var description by remember { mutableStateOf("") }
     var rutubeUrl by remember { mutableStateOf("") }
     var posterUrl by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("film") } // "film" или "episode"
+    var type by remember { mutableStateOf("film") }
     var seriesTitle by remember { mutableStateOf(existingSeries.firstOrNull() ?: "") }
     var seasonText by remember { mutableStateOf("1") }
     var episodeText by remember { mutableStateOf("1") }
