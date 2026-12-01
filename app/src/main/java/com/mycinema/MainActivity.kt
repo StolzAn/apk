@@ -1,15 +1,21 @@
 package com.mycinema
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -445,9 +451,12 @@ fun CinemaApp() {
                             Button(
                                 onClick = { showAddScreen = true },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Burgundy)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Burgundy,
+                                    contentColor = TextMain
+                                )
                             ) {
-                                Text("+ Добавить", softWrap = false, fontSize = 13.sp)
+                                Text("+ Добавить", softWrap = false, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
                                 onClick = { refreshFromGitHub() },
@@ -468,10 +477,11 @@ fun CinemaApp() {
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (newYearActive) PineGreen else Burgundy
+                                    containerColor = if (newYearActive) PineGreen else Burgundy,
+                                    contentColor = TextMain
                                 )
                             ) {
-                                Text("↝ Случайно", softWrap = false, fontSize = 13.sp)
+                                Text("↝ Случайно", color = TextMain, softWrap = false, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -928,16 +938,16 @@ private fun VideoCard(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(104.dp)
+                    .height(148.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Burgundy),
+                    .background(Bg.copy(alpha = 0.75f)),
                 contentAlignment = Alignment.Center
             ) {
                 if (posterBitmap != null) {
                     Image(
                         bitmap = posterBitmap,
                         contentDescription = title,
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -951,8 +961,8 @@ private fun VideoCard(
                             .padding(6.dp)
                             .size(28.dp)
                             .clip(CircleShape)
-                            .background(Bg.copy(alpha = 0.82f))
-                            .border(1.dp, Gold.copy(alpha = 0.65f), CircleShape)
+                            .background(Bg.copy(alpha = 0.88f))
+                            .border(1.dp, Gold.copy(alpha = 0.7f), CircleShape)
                             .clickable(onClick = onChangePoster),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1138,14 +1148,19 @@ private fun AddVideoScreen(
             }
             if (pickedPreview != null) {
                 Spacer(Modifier.height(6.dp))
-                Image(
-                    bitmap = pickedPreview!!,
-                    contentDescription = "Превью постера",
-                    contentScale = ContentScale.Crop,
+                Box(
                     modifier = Modifier
-                        .size(width = 140.dp, height = 84.dp)
+                        .size(width = 140.dp, height = 110.dp)
                         .clip(RoundedCornerShape(6.dp))
-                )
+                        .background(Panel)
+                ) {
+                    Image(
+                        bitmap = pickedPreview!!,
+                        contentDescription = "Превью постера",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
 
@@ -1246,7 +1261,7 @@ private fun AddVideoScreen(
                     }
                 },
                 enabled = !isSaving,
-                colors = ButtonDefaults.buttonColors(containerColor = Burgundy),
+                colors = ButtonDefaults.buttonColors(containerColor = Burgundy, contentColor = Gold),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -1418,55 +1433,169 @@ private fun updateCatalogInGitHub(
 
 @Composable
 fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
-    Column(
-        Modifier
+    val context = LocalContext.current
+    var reloadKey by remember(item.id, item.rutubeUrl) { mutableIntStateOf(0) }
+    var customFullscreenView by remember { mutableStateOf<View?>(null) }
+
+    BackHandler(enabled = customFullscreenView != null) {
+        customFullscreenView = null
+    }
+
+    Box(
+        modifier = Modifier
             .fillMaxSize()
             .background(Bg)
-            .padding(20.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onBack) { Text("← Назад") }
-            Spacer(Modifier.width(18.dp))
-            Text(item.title, color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-        }
-        if (item.description.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(item.description, color = Muted, fontSize = 14.sp)
-        }
-        Spacer(Modifier.height(8.dp))
-        if (item.type == "episode") {
-            Button(
-                onClick = onWatched,
-                colors = ButtonDefaults.buttonColors(containerColor = Burgundy)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
             ) {
-                Text("Отметить серию просмотренной", color = Gold)
+                Button(onClick = onBack) { Text("← Назад", softWrap = false) }
+                Text(
+                    item.title,
+                    color = TextMain,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (item.description.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(item.description, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                if (item.type == "episode") {
+                    Button(
+                        onClick = onWatched,
+                        colors = ButtonDefaults.buttonColors(containerColor = Burgundy, contentColor = Gold)
+                    ) {
+                        Text("Отметить серию просмотренной", softWrap = false, fontSize = 13.sp)
+                    }
+                }
+                OutlinedButton(
+                    onClick = { reloadKey++ },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("↻ Перезагрузить плеер", color = Gold, softWrap = false, fontSize = 13.sp)
+                }
+                if (item.rutubeUrl.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(item.rutubeUrl.trim()))
+                                context.startActivity(intent)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("Открыть в браузере", color = TextMain, softWrap = false, fontSize = 13.sp)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (item.rutubeUrl.isBlank()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Добавьте ссылку в каталоге", color = Gold)
+                }
+            } else {
+                RutubeWebPlayer(
+                    url = item.rutubeUrl,
+                    reloadKey = reloadKey,
+                    onShowCustomView = { view -> customFullscreenView = view },
+                    onHideCustomView = { customFullscreenView = null },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        if (item.rutubeUrl.isBlank()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Добавьте RUTUBE-ссылку в каталоге", color = Gold)
-            }
-        } else {
-            RutubeWebPlayer(item.rutubeUrl)
+
+        if (customFullscreenView != null) {
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
+                update = { container ->
+                    container.removeAllViews()
+                    val v = customFullscreenView
+                    if (v != null) {
+                        (v.parent as? ViewGroup)?.removeView(v)
+                        container.addView(
+                            v,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun RutubeWebPlayer(url: String) {
+fun RutubeWebPlayer(
+    url: String,
+    reloadKey: Int = 0,
+    onShowCustomView: (View) -> Unit = {},
+    onHideCustomView: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val embed = remember(url) { toRutubeEmbed(url) }
+
     AndroidView(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(400.dp),
+        modifier = modifier.clip(RoundedCornerShape(8.dp)),
         factory = { ctx ->
             WebView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                setBackgroundColor(android.graphics.Color.rgb(16, 9, 12))
+                isFocusable = true
+                isFocusableInTouchMode = true
+                requestFocus(View.FOCUS_DOWN)
+
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = true
+                settings.databaseEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = true
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
@@ -1474,20 +1603,36 @@ fun RutubeWebPlayer(url: String) {
                     ): Boolean {
                         val host = request?.url?.host ?: return true
                         return !(host == "rutube.ru" || host.endsWith(".rutube.ru") ||
-                            host == "yandex.ru" || host.endsWith(".yandex.ru"))
+                            host == "yandex.ru" || host.endsWith(".yandex.ru") ||
+                            host == "rutube.video" || host.endsWith(".rutube.video"))
                     }
                 }
-                webChromeClient = WebChromeClient()
-                val embed = toRutubeEmbed(url)
-                if (embed == null) {
-                    loadData(
-                        "<html><body style='background:#10090c;color:white;font:24px sans-serif'>Некорректная ссылка RUTUBE</body></html>",
-                        "text/html",
-                        "UTF-8"
-                    )
-                } else {
-                    loadUrl(embed)
+                webChromeClient = object : WebChromeClient() {
+                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                        if (view != null) {
+                            onShowCustomView(view)
+                        }
+                    }
+
+                    override fun onHideCustomView() {
+                        onHideCustomView()
+                    }
                 }
+            }
+        },
+        update = { webView ->
+            webView.tag = reloadKey
+            if (embed == null) {
+                webView.loadDataWithBaseURL(
+                    "https://rutube.ru",
+                    "<html><body style='background:#10090c;color:#f7ede8;font:20px sans-serif;padding:24px'>Некорректная ссылка RUTUBE</body></html>",
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
+            } else {
+                val extraHeaders = mapOf("Referer" to "https://rutube.ru/")
+                webView.loadUrl(embed, extraHeaders)
             }
         }
     )
