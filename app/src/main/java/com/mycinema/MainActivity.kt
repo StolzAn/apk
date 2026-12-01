@@ -1,5 +1,6 @@
 package com.mycinema
 
+import androidx.compose.foundation.layout.height
 import android.annotation.SuppressLint
 import android.os.Bundle
 import android.webkit.*
@@ -193,7 +194,7 @@ fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
 @Composable
 fun RutubeWebPlayer(url: String) {
     AndroidView(
-        modifier = Modifier.fillMaxWidth().weight(1f),
+        modifier = Modifier.fillMaxWidth().height(400.dp),
         factory = { ctx ->
             WebView(ctx).apply {
                 settings.javaScriptEnabled = true
