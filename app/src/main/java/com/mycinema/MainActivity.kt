@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -64,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -82,6 +84,73 @@ private val SnowWhite = Color(0xFFF3F7FA)
 private val SnowShadow = Color(0xFFD5E2EC)
 private val TextMain = Color(0xFFF7EDE8)
 private val Muted = Color(0xFFB9A5A5)
+
+private val AdBlockedHosts = setOf(
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "adservice.google.ru",
+    "pagead2.googlesyndication.com",
+    "tpc.googlesyndication.com",
+    "imasdk.googleapis.com",
+    "adsystem.com",
+    "adnxs.com",
+    "criteo.com",
+    "criteo.net",
+    "pubmatic.com",
+    "rubiconproject.com",
+    "openx.net",
+    "taboola.com",
+    "outbrain.com",
+    "appsflyer.com",
+    "adjust.com",
+    "amplitude.com",
+    "mixpanel.com",
+    "hotjar.com",
+    "top-fwz1.mail.ru",
+    "tns-counter.ru",
+    "mc.yandex.ru",
+    "an.yandex.ru",
+    "ads.yandex.ru"
+)
+
+private val AdBlockedPathPatterns = listOf(
+    "/vast",
+    "/vpaid",
+    "/preroll",
+    "/midroll",
+    "/postroll",
+    "/adfox",
+    "/advert",
+    "/banners/",
+    "/counter/",
+    "/pixel"
+)
+
+private fun isAdRequest(uri: Uri?): Boolean {
+    if (uri == null) return false
+    val host = uri.host?.lowercase().orEmpty()
+    if (host.isEmpty()) return false
+
+    if (host in AdBlockedHosts || AdBlockedHosts.any { host.endsWith(".$it") }) {
+        return true
+    }
+
+    val full = uri.toString().lowercase()
+    return AdBlockedPathPatterns.any { pattern -> full.contains(pattern) }
+}
+
+private fun emptyBlockedResponse(): WebResourceResponse {
+    return WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        204,
+        "No Content",
+        mapOf("Access-Control-Allow-Origin" to "*"),
+        ByteArrayInputStream(ByteArray(0))
+    )
+}
 
 data class VideoItem(
     val id: String,
@@ -1435,6 +1504,7 @@ private fun updateCatalogInGitHub(
 fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
     val context = LocalContext.current
     var reloadKey by remember(item.id, item.rutubeUrl) { mutableIntStateOf(0) }
+    var adblockEnabled by remember { mutableStateOf(true) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
 
     BackHandler(enabled = customFullscreenView != null) {
@@ -1490,6 +1560,24 @@ fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
                         Text("Отметить серию просмотренной", softWrap = false, fontSize = 13.sp)
                     }
                 }
+                Button(
+                    onClick = {
+                        adblockEnabled = !adblockEnabled
+                        reloadKey++
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (adblockEnabled) PineGreen else Panel,
+                        contentColor = if (adblockEnabled) Gold else Muted
+                    )
+                ) {
+                    Text(
+                        if (adblockEnabled) "AdBlock: ВКЛ" else "AdBlock: ВЫКЛ",
+                        softWrap = false,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 OutlinedButton(
                     onClick = { reloadKey++ },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -1525,6 +1613,7 @@ fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
             } else {
                 RutubeWebPlayer(
                     url = item.rutubeUrl,
+                    adblockEnabled = adblockEnabled,
                     reloadKey = reloadKey,
                     onShowCustomView = { view -> customFullscreenView = view },
                     onHideCustomView = { customFullscreenView = null },
@@ -1566,6 +1655,7 @@ fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
 @Composable
 fun RutubeWebPlayer(
     url: String,
+    adblockEnabled: Boolean = true,
     reloadKey: Int = 0,
     onShowCustomView: (View) -> Unit = {},
     onHideCustomView: () -> Unit = {},
@@ -1597,10 +1687,25 @@ fun RutubeWebPlayer(
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val block = view?.tag as? Boolean ?: adblockEnabled
+                        if (block && isAdRequest(request?.url)) {
+                            return emptyBlockedResponse()
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
+                        val block = view?.tag as? Boolean ?: adblockEnabled
+                        if (block && isAdRequest(request?.url)) {
+                            return true
+                        }
                         val host = request?.url?.host ?: return true
                         return !(host == "rutube.ru" || host.endsWith(".rutube.ru") ||
                             host == "yandex.ru" || host.endsWith(".yandex.ru") ||
@@ -1621,7 +1726,7 @@ fun RutubeWebPlayer(
             }
         },
         update = { webView ->
-            webView.tag = reloadKey
+            webView.tag = adblockEnabled
             if (embed == null) {
                 webView.loadDataWithBaseURL(
                     "https://rutube.ru",
