@@ -1,6 +1,9 @@
 package com.mycinema
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
 import android.webkit.WebChromeClient
@@ -9,13 +12,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,9 +42,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -47,11 +58,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
 import java.util.UUID
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.sin
 
 private val Bg = Color(0xFF10090C)
@@ -122,8 +135,8 @@ data class VideoItem(
 }
 
 data class GitHubConfig(
-    val owner: String = "",
-    val repo: String = "",
+    val owner: String = "StolzAn",
+    val repo: String = "mycinema-catalog",
     val path: String = "catalog.json",
     val branch: String = "main",
     val token: String = ""
@@ -131,8 +144,8 @@ data class GitHubConfig(
     val isValid: Boolean
         get() = owner.isNotBlank() && repo.isNotBlank() && path.isNotBlank() && token.isNotBlank()
 
-    val rawUrl: String
-        get() = "https://raw.githubusercontent.com/$owner/$repo/$branch/$path"
+    fun rawUrlFor(filePath: String): String =
+        "https://raw.githubusercontent.com/${owner.trim()}/${repo.trim()}/${branch.trim().ifBlank { "main" }}/${filePath.trimStart('/')}"
 }
 
 class MainActivity : ComponentActivity() {
@@ -156,12 +169,14 @@ fun CinemaApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("mycinema", 0) }
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isCompactHeader = screenWidthDp < 840
 
     var ghConfig by remember {
         mutableStateOf(
             GitHubConfig(
-                owner = prefs.getString("gh_owner", "") ?: "",
-                repo = prefs.getString("gh_repo", "") ?: "",
+                owner = prefs.getString("gh_owner", "StolzAn") ?: "StolzAn",
+                repo = prefs.getString("gh_repo", "mycinema-catalog") ?: "mycinema-catalog",
                 path = prefs.getString("gh_path", "catalog.json") ?: "catalog.json",
                 branch = prefs.getString("gh_branch", "main") ?: "main",
                 token = prefs.getString("gh_token", "") ?: ""
@@ -202,7 +217,7 @@ fun CinemaApp() {
             statusMessage = null
             try {
                 val jsonText = withContext(Dispatchers.IO) {
-                    val url = URL("${ghConfig.rawUrl}?t=${System.currentTimeMillis()}")
+                    val url = URL("${ghConfig.rawUrlFor(ghConfig.path)}?t=${System.currentTimeMillis()}")
                     val conn = (url.openConnection() as HttpURLConnection).apply {
                         connectTimeout = 8000
                         readTimeout = 8000
@@ -221,7 +236,7 @@ fun CinemaApp() {
         }
     }
 
-    LaunchedEffect(ghConfig.owner, ghConfig.repo) {
+    LaunchedEffect(ghConfig.owner, ghConfig.repo, ghConfig.path, ghConfig.branch) {
         if (ghConfig.owner.isNotBlank() && ghConfig.repo.isNotBlank()) {
             refreshFromGitHub()
         }
@@ -262,14 +277,29 @@ fun CinemaApp() {
                     existingCategories = (baseCategories.drop(1) + catalog.flatMap { it.categories }).distinct(),
                     existingSeries = catalog.filter { it.type == "episode" }.map { it.seriesTitle }.distinct(),
                     ghConfig = ghConfig,
+                    isSaving = isSyncing,
                     onOpenSettings = { showSettingsDialog = true },
                     onBack = { showAddScreen = false },
-                    onSaved = { newItem ->
+                    onSaved = { newItem, posterUri ->
                         scope.launch {
                             isSyncing = true
                             try {
                                 val updatedList = withContext(Dispatchers.IO) {
-                                    pushNewItemToGitHub(ghConfig, catalog, newItem)
+                                    val finalPosterUrl = if (posterUri != null) {
+                                        val jpegBytes = compressPosterUri(context, posterUri)
+                                        val posterPath = "posters/${newItem.id}.jpg"
+                                        uploadBinaryFileToGitHub(
+                                            cfg = ghConfig,
+                                            filePath = posterPath,
+                                            bytes = jpegBytes,
+                                            commitMessage = "Add poster for ${newItem.title}"
+                                        )
+                                        ghConfig.rawUrlFor(posterPath)
+                                    } else {
+                                        newItem.posterUrl
+                                    }
+                                    val itemWithPoster = newItem.copy(posterUrl = finalPosterUrl)
+                                    pushNewItemToGitHub(ghConfig, catalog, itemWithPoster)
                                 }
                                 catalog = updatedList
                                 val serialized = JSONArray(updatedList.map { it.toJson() }).toString()
@@ -292,7 +322,6 @@ fun CinemaApp() {
                         .fillMaxSize()
                         .background(Bg)
                 ) {
-                    // Фоновые снежинки на весь экран
                     if (newYearActive) {
                         SnowflakesBackground(modifier = Modifier.fillMaxSize())
                     }
@@ -301,80 +330,100 @@ fun CinemaApp() {
                         Modifier
                             .fillMaxSize()
                             .padding(
-                                start = 28.dp,
-                                end = 28.dp,
-                                top = 14.dp,
-                                bottom = if (newYearActive) 34.dp else 18.dp
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = 10.dp,
+                                bottom = if (newYearActive) 28.dp else 12.dp
                             )
                     ) {
                         if (newYearActive) {
                             NewYearGarlandBar()
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                         }
 
+                        // Строка логотипа и кнопок действий
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                         ) {
                             if (newYearActive) {
                                 ChristmasTreeGraphic(
-                                    modifier = Modifier
-                                        .size(width = 34.dp, height = 42.dp)
-                                        .padding(end = 8.dp)
+                                    modifier = Modifier.size(width = 28.dp, height = 34.dp)
                                 )
                             }
-                            Text("MY", color = Gold, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                            Text(" CINEMA", color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("MY", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, softWrap = false)
+                            Text(" CINEMA", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, softWrap = false)
 
-                            Spacer(Modifier.width(16.dp))
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                singleLine = true,
-                                placeholder = { Text("Поиск...", color = Muted, fontSize = 14.sp) },
-                                modifier = Modifier.width(220.dp)
-                            )
-
-                            Spacer(Modifier.weight(1f))
+                            if (!isCompactHeader) {
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    placeholder = { Text("Поиск...", color = Muted, fontSize = 13.sp) },
+                                    modifier = Modifier.width(200.dp)
+                                )
+                            }
 
                             Button(
                                 onClick = { showAddScreen = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Burgundy)
                             ) {
-                                Text("+ Добавить")
+                                Text("+ Добавить", softWrap = false, fontSize = 13.sp)
                             }
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(onClick = { refreshFromGitHub() }) {
-                                Text(if (isSyncing) "..." else "↻", color = Gold)
+                            OutlinedButton(
+                                onClick = { refreshFromGitHub() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(if (isSyncing) "..." else "↻", color = Gold, softWrap = false)
                             }
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(onClick = { showSettingsDialog = true }) {
-                                Text("GitHub", color = TextMain)
+                            OutlinedButton(
+                                onClick = { showSettingsDialog = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("GitHub", color = TextMain, softWrap = false, fontSize = 13.sp)
                             }
-                            Spacer(Modifier.width(8.dp))
                             Button(
                                 onClick = {
                                     val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
                                     if (pool.isNotEmpty()) selectedVideo = pool.random()
                                 },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (newYearActive) PineGreen else Burgundy
                                 )
                             ) {
-                                Text("↝ Случайно")
+                                Text("↝ Случайно", softWrap = false, fontSize = 13.sp)
                             }
                         }
 
-                        if (statusMessage != null) {
+                        if (isCompactHeader) {
                             Spacer(Modifier.height(6.dp))
-                            Text(statusMessage!!, color = Gold, fontSize = 13.sp)
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                placeholder = { Text("Поиск по фильмам, сериалам и категориям...", color = Muted, fontSize = 13.sp) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
 
-                        Spacer(Modifier.height(12.dp))
+                        if (statusMessage != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(statusMessage!!, color = Gold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+
+                        Spacer(Modifier.height(8.dp))
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                         ) {
                             categories.forEach { category ->
                                 val active = selectedCategory == category && selectedSeries == null
@@ -384,6 +433,7 @@ fun CinemaApp() {
                                         selectedSeries = null
                                         selectedCategory = category
                                     },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = when {
                                             active && isNYTab -> PineGreen
@@ -394,12 +444,12 @@ fun CinemaApp() {
                                         contentColor = if (active || isNYTab) Gold else TextMain
                                     )
                                 ) {
-                                    Text(if (isNYTab) "❄ $category" else category)
+                                    Text(if (isNYTab) "❄ $category" else category, softWrap = false, fontSize = 13.sp)
                                 }
                             }
                         }
 
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(8.dp))
 
                         val q = normalizeSearch(searchQuery)
                         val filtered = catalog.filter { item ->
@@ -412,91 +462,105 @@ fun CinemaApp() {
                             catOk && searchOk
                         }
 
-                        if (selectedSeries != null) {
-                            val episodes = filtered
-                                .filter { it.type == "episode" && it.seriesTitle == selectedSeries }
-                                .sortedWith(compareBy({ it.season }, { it.episode }))
+                        // Сетка занимает всё оставшееся место и прокручивается
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            if (selectedSeries != null) {
+                                val episodes = filtered
+                                    .filter { it.type == "episode" && it.seriesTitle == selectedSeries }
+                                    .sortedWith(compareBy({ it.season }, { it.episode }))
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Button(onClick = { selectedSeries = null }) { Text("← К каталогу") }
-                                Spacer(Modifier.width(12.dp))
-                                Text(selectedSeries!!, color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(210.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                items(episodes) { ep ->
-                                    VideoCard(
-                                        title = ep.title.ifBlank { "Серия ${ep.episode}" },
-                                        subtitle = "Сезон ${ep.season} · Серия ${ep.episode}" +
-                                            if (ep.id in watched) "  ✓" else "",
-                                        highlight = ep.id in watched,
-                                        newYearMode = newYearActive,
-                                        onClick = { selectedVideo = ep }
-                                    )
-                                }
-                            }
-                        } else {
-                            val films = filtered.filter { it.type != "episode" }
-                            val seriesGroups = filtered.filter { it.type == "episode" }
-                                .groupBy { it.seriesTitle }
-
-                            Text(
-                                text = if (selectedCategory == "С Новым Годом!") "❄ С Новым Годом!" else selectedCategory,
-                                color = if (selectedCategory == "С Новым Годом!") Gold else TextMain,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(10.dp))
-
-                            if (films.isEmpty() && seriesGroups.isEmpty()) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("Ничего не найдено. Нажмите «+ Добавить» для пополнения каталога.", color = Muted)
+                                Column(Modifier.fillMaxSize()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Button(onClick = { selectedSeries = null }) { Text("← К каталогу") }
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(selectedSeries!!, color = Gold, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Adaptive(185.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        items(episodes, key = { it.id }) { ep ->
+                                            VideoCard(
+                                                title = ep.title.ifBlank { "Серия ${ep.episode}" },
+                                                subtitle = "Сезон ${ep.season} · Серия ${ep.episode}" +
+                                                    if (ep.id in watched) "  ✓" else "",
+                                                posterUrl = ep.posterUrl,
+                                                highlight = ep.id in watched,
+                                                newYearMode = newYearActive,
+                                                onClick = { selectedVideo = ep }
+                                            )
+                                        }
+                                    }
                                 }
                             } else {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Adaptive(210.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    items(seriesGroups.keys.toList()) { seriesName ->
-                                        val eps = seriesGroups[seriesName].orEmpty()
-                                        val watchedCount = eps.count { it.id in watched }
-                                        VideoCard(
-                                            title = seriesName,
-                                            subtitle = "Сериал · ${eps.size} сер. (просмотрено $watchedCount)",
-                                            highlight = watchedCount == eps.size && eps.isNotEmpty(),
-                                            newYearMode = newYearActive,
-                                            onClick = { selectedSeries = seriesName }
-                                        )
-                                    }
-                                    items(films) { film ->
-                                        VideoCard(
-                                            title = film.title,
-                                            subtitle = film.categories.joinToString(", ") +
-                                                if (film.id in watched) "  ✓" else "",
-                                            highlight = film.id in watched,
-                                            newYearMode = newYearActive,
-                                            onClick = { selectedVideo = film }
-                                        )
+                                val films = filtered.filter { it.type != "episode" }
+                                val seriesGroups = filtered.filter { it.type == "episode" }
+                                    .groupBy { it.seriesTitle }
+
+                                Column(Modifier.fillMaxSize()) {
+                                    Text(
+                                        text = if (selectedCategory == "С Новым Годом!") "❄ С Новым Годом!" else selectedCategory,
+                                        color = if (selectedCategory == "С Новым Годом!") Gold else TextMain,
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+
+                                    if (films.isEmpty() && seriesGroups.isEmpty()) {
+                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                            Text("Ничего не найдено. Нажмите «+ Добавить».", color = Muted)
+                                        }
+                                    } else {
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Adaptive(185.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            items(seriesGroups.keys.toList(), key = { "series_$it" }) { seriesName ->
+                                                val eps = seriesGroups[seriesName].orEmpty()
+                                                val watchedCount = eps.count { it.id in watched }
+                                                val seriesPoster = eps.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl.orEmpty()
+                                                VideoCard(
+                                                    title = seriesName,
+                                                    subtitle = "Сериал · ${eps.size} сер. (✓ $watchedCount)",
+                                                    posterUrl = seriesPoster,
+                                                    highlight = watchedCount == eps.size && eps.isNotEmpty(),
+                                                    newYearMode = newYearActive,
+                                                    onClick = { selectedSeries = seriesName }
+                                                )
+                                            }
+                                            items(films, key = { it.id }) { film ->
+                                                VideoCard(
+                                                    title = film.title,
+                                                    subtitle = film.categories.joinToString(", ") +
+                                                        if (film.id in watched) "  ✓" else "",
+                                                    posterUrl = film.posterUrl,
+                                                    highlight = film.id in watched,
+                                                    newYearMode = newYearActive,
+                                                    onClick = { selectedVideo = film }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Нижний сугроб по краю экрана
                     if (newYearActive) {
                         BottomSnowdrift(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(34.dp)
+                                .height(26.dp)
                         )
                     }
                 }
@@ -523,9 +587,50 @@ fun CinemaApp() {
     }
 }
 
-/**
- * Векторная ёлочка на Canvas со звездой и шариками
- */
+@Composable
+private fun rememberRemoteImage(url: String): ImageBitmap? {
+    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(url) {
+        if (url.isBlank()) {
+            bitmap = null
+            return@LaunchedEffect
+        }
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                conn.inputStream.use { input ->
+                    BitmapFactory.decodeStream(input)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+    return bitmap
+}
+
+private fun compressPosterUri(context: android.content.Context, uri: Uri): ByteArray {
+    val original = context.contentResolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input)
+    } ?: throw IllegalStateException("Не удалось прочитать выбранное изображение")
+
+    val maxWidth = 640
+    val scaled = if (original.width > maxWidth) {
+        val ratio = maxWidth.toFloat() / original.width.toFloat()
+        val newH = max(1, (original.height * ratio).toInt())
+        Bitmap.createScaledBitmap(original, maxWidth, newH, true)
+    } else {
+        original
+    }
+
+    val out = ByteArrayOutputStream()
+    scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+    if (scaled != original) scaled.recycle()
+    original.recycle()
+    return out.toByteArray()
+}
+
 @Composable
 private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
@@ -533,14 +638,11 @@ private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
         val h = size.height
         val cx = w / 2f
 
-        // Ствол
         drawRect(
             color = Color(0xFF5C3A21),
             topLeft = Offset(cx - w * 0.11f, h * 0.80f),
             size = androidx.compose.ui.geometry.Size(w * 0.22f, h * 0.18f)
         )
-
-        // Нижний ярус хвои
         val tier1 = Path().apply {
             moveTo(cx, h * 0.36f)
             lineTo(w * 0.06f, h * 0.82f)
@@ -549,7 +651,6 @@ private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
         }
         drawPath(tier1, color = Color(0xFF174525))
 
-        // Средний ярус хвои
         val tier2 = Path().apply {
             moveTo(cx, h * 0.22f)
             lineTo(w * 0.14f, h * 0.62f)
@@ -558,7 +659,6 @@ private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
         }
         drawPath(tier2, color = Color(0xFF1F5C32))
 
-        // Верхний ярус хвои
         val tier3 = Path().apply {
             moveTo(cx, h * 0.10f)
             lineTo(w * 0.23f, h * 0.42f)
@@ -567,11 +667,8 @@ private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
         }
         drawPath(tier3, color = Color(0xFF28733F))
 
-        // Звезда на макушке
         drawCircle(color = Gold, radius = w * 0.10f, center = Offset(cx, h * 0.09f))
         drawCircle(color = Color(0xFFFFF3B0), radius = w * 0.05f, center = Offset(cx, h * 0.09f))
-
-        // Ёлочные шарики
         drawCircle(color = Color(0xFFFF4D4D), radius = w * 0.06f, center = Offset(cx - w * 0.14f, h * 0.52f))
         drawCircle(color = Gold, radius = w * 0.06f, center = Offset(cx + w * 0.16f, h * 0.68f))
         drawCircle(color = Color(0xFF60A5FA), radius = w * 0.055f, center = Offset(cx - w * 0.22f, h * 0.74f))
@@ -579,9 +676,6 @@ private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * Мерцающая гирлянда вверху экрана
- */
 @Composable
 private fun NewYearGarlandBar() {
     val bulbColors = listOf(
@@ -605,75 +699,49 @@ private fun NewYearGarlandBar() {
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(24.dp)
+            .height(20.dp)
     ) {
         val count = 20
         val step = size.width / count
         for (i in 0 until count) {
             val x = step * i + step / 2f
-            val y = if (i % 2 == 0) 9.dp.toPx() else 15.dp.toPx()
+            val y = if (i % 2 == 0) 7.dp.toPx() else 13.dp.toPx()
             if (i > 0) {
                 val prevX = step * (i - 1) + step / 2f
-                val prevY = if ((i - 1) % 2 == 0) 9.dp.toPx() else 15.dp.toPx()
+                val prevY = if ((i - 1) % 2 == 0) 7.dp.toPx() else 13.dp.toPx()
                 drawLine(
                     color = Color(0xFF4E4246),
-                    start = Offset(prevX, prevY - 4.dp.toPx()),
-                    end = Offset(x, y - 4.dp.toPx()),
+                    start = Offset(prevX, prevY - 3.dp.toPx()),
+                    end = Offset(x, y - 3.dp.toPx()),
                     strokeWidth = 2.dp.toPx()
                 )
             }
-            val isEven = i % 2 == 0
-            val brightness = if (isEven) (0.35f + 0.65f * phase) else (1f - 0.65f * phase)
+            val brightness = if (i % 2 == 0) (0.35f + 0.65f * phase) else (1f - 0.65f * phase)
             val baseColor = bulbColors[i % bulbColors.size]
-
-            // Ореол свечения
-            drawCircle(
-                color = baseColor.copy(alpha = 0.25f * brightness),
-                radius = 9.dp.toPx(),
-                center = Offset(x, y)
-            )
-            // Сама лампочка
-            drawCircle(
-                color = baseColor.copy(alpha = brightness),
-                radius = 4.5.dp.toPx(),
-                center = Offset(x, y)
-            )
+            drawCircle(color = baseColor.copy(alpha = 0.25f * brightness), radius = 8.dp.toPx(), center = Offset(x, y))
+            drawCircle(color = baseColor.copy(alpha = brightness), radius = 4.dp.toPx(), center = Offset(x, y))
         }
     }
 }
 
-/**
- * Кристаллические снежинки на фоне
- */
 @Composable
 private fun SnowflakesBackground(modifier: Modifier = Modifier) {
     val flakes = remember {
         listOf(
-            Triple(0.06f, 0.14f, 11f),
-            Triple(0.18f, 0.34f, 8f),
-            Triple(0.28f, 0.18f, 13f),
-            Triple(0.42f, 0.28f, 9f),
-            Triple(0.55f, 0.15f, 12f),
-            Triple(0.68f, 0.36f, 10f),
-            Triple(0.81f, 0.20f, 14f),
-            Triple(0.92f, 0.32f, 9f),
-            Triple(0.11f, 0.62f, 12f),
-            Triple(0.25f, 0.76f, 9f),
-            Triple(0.39f, 0.58f, 11f),
-            Triple(0.52f, 0.72f, 8f),
-            Triple(0.66f, 0.60f, 13f),
-            Triple(0.79f, 0.78f, 10f),
-            Triple(0.90f, 0.64f, 12f)
+            Triple(0.06f, 0.14f, 10f), Triple(0.18f, 0.34f, 8f), Triple(0.28f, 0.18f, 12f),
+            Triple(0.42f, 0.28f, 9f), Triple(0.55f, 0.15f, 11f), Triple(0.68f, 0.36f, 10f),
+            Triple(0.81f, 0.20f, 13f), Triple(0.92f, 0.32f, 9f), Triple(0.11f, 0.62f, 11f),
+            Triple(0.25f, 0.76f, 9f), Triple(0.39f, 0.58f, 10f), Triple(0.52f, 0.72f, 8f),
+            Triple(0.66f, 0.60f, 12f), Triple(0.79f, 0.78f, 10f), Triple(0.90f, 0.64f, 11f)
         )
     }
 
     Canvas(modifier = modifier) {
-        val flakeColor = SnowWhite.copy(alpha = 0.14f)
+        val flakeColor = SnowWhite.copy(alpha = 0.12f)
         flakes.forEach { (rx, ry, radiusDp) ->
             val cx = size.width * rx
             val cy = size.height * ry
             val r = radiusDp.dp.toPx()
-
             for (arm in 0 until 3) {
                 val angle = Math.toRadians((arm * 60).toDouble())
                 val dx = (cos(angle) * r).toFloat()
@@ -689,15 +757,11 @@ private fun SnowflakesBackground(modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * Волнистый сугроб вдоль нижнего края экрана
- */
 @Composable
 private fun BottomSnowdrift(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-
         val backDrift = Path().apply {
             moveTo(0f, h * 0.45f)
             quadraticTo(w * 0.18f, h * 0.05f, w * 0.38f, h * 0.38f)
@@ -721,15 +785,11 @@ private fun BottomSnowdrift(modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * Снежная шапочка (сугроб) сверху на карточке
- */
 @Composable
 private fun CardSnowCap(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-
         val cap = Path().apply {
             moveTo(0f, 0f)
             lineTo(w, 0f)
@@ -747,10 +807,13 @@ private fun CardSnowCap(modifier: Modifier = Modifier) {
 private fun VideoCard(
     title: String,
     subtitle: String,
+    posterUrl: String,
     highlight: Boolean,
     newYearMode: Boolean,
     onClick: () -> Unit
 ) {
+    val posterBitmap = rememberRemoteImage(posterUrl)
+
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -763,20 +826,30 @@ private fun VideoCard(
             .clickable(onClick = onClick)
             .focusable()
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(12.dp)) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(108.dp)
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .background(Burgundy),
                 contentAlignment = Alignment.Center
             ) {
-                Text("▶", color = Gold, fontSize = 36.sp)
+                if (posterBitmap != null) {
+                    Image(
+                        bitmap = posterBitmap,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text("▶", color = Gold, fontSize = 34.sp)
+                }
             }
             Spacer(Modifier.height(8.dp))
-            Text(title, color = TextMain, fontWeight = FontWeight.Bold, maxLines = 2)
-            Spacer(Modifier.height(4.dp))
-            Text(subtitle, color = if (highlight) Gold else Muted, fontSize = 12.sp)
+            Text(title, color = TextMain, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(3.dp))
+            Text(subtitle, color = if (highlight) Gold else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         if (newYearMode) {
@@ -784,7 +857,7 @@ private fun VideoCard(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(14.dp)
+                    .height(13.dp)
             )
         }
     }
@@ -795,14 +868,17 @@ private fun AddVideoScreen(
     existingCategories: List<String>,
     existingSeries: List<String>,
     ghConfig: GitHubConfig,
+    isSaving: Boolean,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
-    onSaved: (VideoItem) -> Unit
+    onSaved: (VideoItem, Uri?) -> Unit
 ) {
+    val context = LocalContext.current
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var rutubeUrl by remember { mutableStateOf("") }
     var posterUrl by remember { mutableStateOf("") }
+    var pickedPosterUri by remember { mutableStateOf<Uri?>(null) }
     var type by remember { mutableStateOf("film") }
     var seriesTitle by remember { mutableStateOf(existingSeries.firstOrNull() ?: "") }
     var seasonText by remember { mutableStateOf("1") }
@@ -811,20 +887,40 @@ private fun AddVideoScreen(
     var selectedCats by remember { mutableStateOf(setOf("Фильмы")) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            pickedPosterUri = uri
+        }
+    }
+
+    val pickedPreview by produceState<ImageBitmap?>(initialValue = null, key1 = pickedPosterUri) {
+        value = pickedPosterUri?.let { uri ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        BitmapFactory.decodeStream(input)?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+
     val allCategories = (existingCategories + listOf("С Новым Годом!")).distinct()
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(Bg)
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onBack) { Text("← Назад") }
-                Spacer(Modifier.width(14.dp))
-                Text("Добавить видео в GitHub", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Button(onClick = onBack, enabled = !isSaving) { Text("← Назад") }
+                Spacer(Modifier.width(12.dp))
+                Text("Добавить видео в GitHub", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -909,13 +1005,46 @@ private fun AddVideoScreen(
         }
 
         item {
-            OutlinedTextField(
-                value = posterUrl,
-                onValueChange = { posterUrl = it },
-                label = { Text("Ссылка на постер (опционально)") },
-                singleLine = true,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
-            )
+            ) {
+                OutlinedButton(
+                    onClick = { imagePicker.launch("image/*") },
+                    enabled = !isSaving
+                ) {
+                    Text(if (pickedPosterUri != null) "Другой постер" else "Выбрать постер с телефона", color = Gold)
+                }
+                if (pickedPosterUri != null) {
+                    TextButton(onClick = { pickedPosterUri = null }) {
+                        Text("Убрать файл", color = Muted)
+                    }
+                }
+            }
+            if (pickedPreview != null) {
+                Spacer(Modifier.height(6.dp))
+                Image(
+                    bitmap = pickedPreview!!,
+                    contentDescription = "Превью постера",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(width = 140.dp, height = 84.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                )
+            }
+        }
+
+        if (pickedPosterUri == null) {
+            item {
+                OutlinedTextField(
+                    value = posterUrl,
+                    onValueChange = { posterUrl = it },
+                    label = { Text("Или прямая ссылка на постер") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         item {
@@ -996,15 +1125,21 @@ private fun AddVideoScreen(
                                     season = if (type == "episode") seasonText.toIntOrNull() ?: 1 else 0,
                                     episode = if (type == "episode") episodeText.toIntOrNull() ?: 1 else 0,
                                     seriesTitle = finalSeries
-                                )
+                                ),
+                                pickedPosterUri
                             )
                         }
                     }
                 },
+                enabled = !isSaving,
                 colors = ButtonDefaults.buttonColors(containerColor = Burgundy),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Сохранить в GitHub", color = Gold, fontWeight = FontWeight.Bold)
+                Text(
+                    if (isSaving) "Загрузка в GitHub..." else "Сохранить в GitHub",
+                    color = Gold,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -1029,7 +1164,7 @@ private fun GitHubSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = owner, onValueChange = { owner = it }, label = { Text("Владелец (owner)") }, singleLine = true)
                 OutlinedTextField(value = repo, onValueChange = { repo = it }, label = { Text("Репозиторий (repo)") }, singleLine = true)
-                OutlinedTextField(value = path, onValueChange = { path = it }, label = { Text("Путь к файлу") }, singleLine = true)
+                OutlinedTextField(value = path, onValueChange = { path = it }, label = { Text("Путь к файлу каталога") }, singleLine = true)
                 OutlinedTextField(value = branch, onValueChange = { branch = it }, label = { Text("Ветка") }, singleLine = true)
                 OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("Fine-grained токен (для записи)") }, singleLine = true)
             }
@@ -1058,12 +1193,65 @@ private fun parseCatalogJson(raw: String): List<VideoItem> {
     return (0 until arr.length()).map { i -> VideoItem.fromJson(arr.getJSONObject(i)) }
 }
 
+private fun getRemoteFileSha(cfg: GitHubConfig, filePath: String): String? {
+    val apiUrl = "https://api.github.com/repos/${cfg.owner.trim()}/${cfg.repo.trim()}/contents/${filePath.trimStart('/')}"
+    val getConn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        setRequestProperty("Authorization", "Bearer ${cfg.token.trim()}")
+        setRequestProperty("Accept", "application/vnd.github+json")
+        connectTimeout = 10000
+        readTimeout = 10000
+    }
+    if (getConn.responseCode == 200) {
+        val body = getConn.inputStream.bufferedReader().use { it.readText() }
+        return JSONObject(body).optString("sha").takeIf { it.isNotBlank() }
+    }
+    return null
+}
+
+private fun uploadBinaryFileToGitHub(
+    cfg: GitHubConfig,
+    filePath: String,
+    bytes: ByteArray,
+    commitMessage: String
+) {
+    val cleanPath = filePath.trimStart('/')
+    val apiUrl = "https://api.github.com/repos/${cfg.owner.trim()}/${cfg.repo.trim()}/contents/$cleanPath"
+    val existingSha = getRemoteFileSha(cfg, cleanPath)
+    val base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+    val payload = JSONObject().apply {
+        put("message", commitMessage)
+        put("content", base64Content)
+        put("branch", cfg.branch.trim().ifBlank { "main" })
+        if (existingSha != null) put("sha", existingSha)
+    }
+
+    val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+        requestMethod = "PUT"
+        doOutput = true
+        setRequestProperty("Authorization", "Bearer ${cfg.token.trim()}")
+        setRequestProperty("Accept", "application/vnd.github+json")
+        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        connectTimeout = 12000
+        readTimeout = 12000
+    }
+    conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+
+    val code = conn.responseCode
+    if (code !in 200..299) {
+        val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $code"
+        throw IllegalStateException("GitHub poster upload: $err")
+    }
+}
+
 private fun pushNewItemToGitHub(
     cfg: GitHubConfig,
     currentItems: List<VideoItem>,
     newItem: VideoItem
 ): List<VideoItem> {
-    val apiUrl = "https://api.github.com/repos/${cfg.owner.trim()}/${cfg.repo.trim()}/contents/${cfg.path.trim()}"
+    val cleanPath = cfg.path.trim().trimStart('/')
+    val apiUrl = "https://api.github.com/repos/${cfg.owner.trim()}/${cfg.repo.trim()}/contents/$cleanPath"
     val getConn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         setRequestProperty("Authorization", "Bearer ${cfg.token.trim()}")
