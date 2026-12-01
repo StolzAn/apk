@@ -1,46 +1,68 @@
 package com.mycinema
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.Calendar
-import kotlin.math.PI
-import kotlin.math.ceil
-import kotlin.math.cos
-import kotlin.math.floor
-import kotlin.math.pow
-import kotlin.math.sin
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlin.random.Random
+import kotlin.math.sin
 
 /**
- * Новогодние темы. Нужная тема выбирается кнопкой «Тема» в приложении.
- * Ненужные темы можно удалить: достаточно убрать пункт из enum и его функцию Background.
+ * Темы оформления. Выбираются в окне «Оформление» (кнопка «Тема»).
+ * По умолчанию — СНЕГОПАД. CLASSIC — обычный вид без новогодних украшений.
  */
-enum class NyTheme(val title: String, val glyph: String) {
-    CLASSIC("Классика", "★"),
-    AURORA("Северное сияние", "✦"),
-    SNOWFALL("Снегопад", "❄"),
-    COZY("Уютный вечер", "✿"),
-    FIREWORKS("Салют", "✹")
+enum class NyTheme(val title: String, val glyph: String, val subtitle: String) {
+    SNOWFALL("Снегопад", "❄", "Тихий снегопад над зимним лесом, на ёлках мерцают огоньки"),
+    AURORA("Северное сияние", "✦", "Переливы полярного неба над заснеженными холмами"),
+    CLASSIC("Классика", "★", "Строгий тёмный вид без новогодних украшений");
+
+    companion object {
+        val Default = SNOWFALL
+        fun fromName(name: String?): NyTheme = values().firstOrNull { it.name == name } ?: Default
+    }
 }
 
 private val NyGold = Color(0xFFE0AE68)
@@ -143,37 +165,13 @@ private fun DrawScope.drawHills(back: Color, front: Color) {
 // Точки входа
 // ---------------------------------------------------------------------------------------------
 
-/** Фон всего экрана. Для CLASSIC ничего не рисует (классика рисуется в MainActivity). */
+/** Фон всего экрана. Для CLASSIC ничего не рисует. */
 @Composable
 internal fun NyBackground(theme: NyTheme, modifier: Modifier = Modifier) {
     when (theme) {
         NyTheme.AURORA -> AuroraBackground(modifier)
         NyTheme.SNOWFALL -> SnowfallBackground(modifier)
-        NyTheme.COZY -> CozyBackground(modifier)
-        NyTheme.FIREWORKS -> FireworksBackground(modifier)
         NyTheme.CLASSIC -> Unit
-    }
-}
-
-/** Верхняя полоска: гирлянда (уютный вечер) или обратный отсчёт (салют). */
-@Composable
-internal fun NyTopBar(theme: NyTheme) {
-    when (theme) {
-        NyTheme.COZY -> {
-            CozyGarland()
-            Spacer(Modifier.height(4.dp))
-        }
-        NyTheme.FIREWORKS -> {
-            val text = remember { newYearCountdownText() }
-            Text(
-                text,
-                color = NyGold,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-            )
-        }
-        else -> Unit
     }
 }
 
@@ -201,21 +199,6 @@ internal fun NyCardDecor(theme: NyTheme, modifier: Modifier = Modifier) {
                 }
                 drawPath(cap, NySnow.copy(alpha = 0.92f))
             }
-            NyTheme.COZY -> {
-                drawRect(
-                    Brush.verticalGradient(listOf(Color(0xFFFFB45A).copy(alpha = 0.35f), Color.Transparent)),
-                    size = Size(w, h)
-                )
-                drawRect(
-                    Brush.horizontalGradient(listOf(Color.Transparent, NyGold, Color.Transparent)),
-                    size = Size(w, 2.dp.toPx())
-                )
-            }
-            NyTheme.FIREWORKS -> drawRect(
-                Brush.horizontalGradient(listOf(Color(0xFFFF5C7A), Color(0xFFFFD166), Color(0xFF60A5FA))),
-                size = Size(w, 3.dp.toPx()),
-                alpha = 0.85f
-            )
             NyTheme.CLASSIC -> Unit
         }
     }
@@ -348,223 +331,149 @@ private fun SnowfallBackground(modifier: Modifier) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 3. Уютный вечер (тёплые огоньки, камин, мигающая гирлянда)
+// Окно выбора оформления
 // ---------------------------------------------------------------------------------------------
 
-private class Bokeh(val x: Float, val y0: Float, val rDp: Float, val speed: Float, val phase: Float, val color: Color)
+private val PickerPanel = Color(0xFF1A0E13)
+private val PickerCard = Color(0xFF2B171E)
+private val PickerText = Color(0xFFF7EDE8)
+private val PickerMuted = Color(0xFFB9A5A5)
 
-private val BokehColors = listOf(
-    Color(0xFFE0AE68), Color(0xFFFFC875), Color(0xFFFF7A59), Color(0xFFFFE3A3), Color(0xFFB5384F)
-)
-
-private fun makeBokeh(n: Int, seed: Int): List<Bokeh> {
-    val r = Random(seed)
-    return List(n) {
-        Bokeh(
-            x = r.nextFloat(),
-            y0 = r.nextFloat(),
-            rDp = 10f + r.nextFloat() * 34f,
-            speed = 0.008f + r.nextFloat() * 0.02f,
-            phase = r.nextFloat() * 6.28f,
-            color = BokehColors[r.nextInt(BokehColors.size)]
-        )
-    }
-}
-
+/**
+ * Красивое окно выбора темы: три карточки с живым превью.
+ * Работает и пультом (D-pad): фокус сразу стоит на текущей теме, выбор — по «OK».
+ */
 @Composable
-private fun CozyBackground(modifier: Modifier) {
-    val time = rememberAnimTime()
-    val bokeh = remember { makeBokeh(22, 4) }
-    Canvas(modifier = modifier) {
-        val t = time.value
-        val w = size.width
-        val h = size.height
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF1C0B0E), Color(0xFF2B1411), Color(0xFF10090C))))
-        val flicker = 0.20f + 0.05f * sin(t * 7f) + 0.03f * sin(t * 13.3f)
-        drawRect(
-            Brush.radialGradient(
-                listOf(Color(0xFFFF8A3D).copy(alpha = flicker), Color.Transparent),
-                center = Offset(w * 0.5f, h),
-                radius = w * 0.7f
-            )
-        )
-        for (b in bokeh) {
-            val prog = (((b.y0 - t * b.speed) % 1f) + 1f) % 1f
-            val center = Offset(b.x * w + sin(t * 0.4f + b.phase) * 20.dp.toPx(), prog * h)
-            val a = 0.10f + 0.14f * (0.5f + 0.5f * sin(t * 0.9f + b.phase))
-            val r = b.rDp.dp.toPx()
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(b.color.copy(alpha = a), b.color.copy(alpha = a * 0.4f), Color.Transparent),
-                    center = center,
-                    radius = r
-                ),
-                r,
-                center
-            )
-        }
-    }
-}
+internal fun ThemePickerDialog(
+    current: NyTheme,
+    onSelect: (NyTheme) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth(0.94f).widthIn(max = 900.dp)) {
+            val narrow = maxWidth < 600.dp
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(PickerPanel)
+                    .border(1.dp, NyGold.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
+                    .padding(if (narrow) 16.dp else 24.dp)
+                    .then(if (narrow) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            ) {
+                Text("Оформление", color = NyGold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Выберите, как будет выглядеть ваш кинотеатр", color = PickerMuted, fontSize = 13.sp)
+                Spacer(Modifier.height(16.dp))
 
-private val WarmBulbs = listOf(Color(0xFFFFC875), Color(0xFFFF7A59), Color(0xFFFFE3A3), Color(0xFFE0AE68))
-
-@Composable
-private fun CozyGarland() {
-    val time = rememberAnimTime()
-    Canvas(modifier = Modifier.fillMaxWidth().height(22.dp)) {
-        val t = time.value
-        val n = 18
-        val step = size.width / n
-        var prev: Offset? = null
-        for (i in 0 until n) {
-            val x = step * i + step / 2f
-            val sag = sin(PI.toFloat() * (i + 0.5f) / n)
-            val y = 4.dp.toPx() + sag * 8.dp.toPx() + sin(t * 1.2f + i * 0.7f) * 1.2f.dp.toPx()
-            val pv = prev
-            if (pv != null) drawLine(Color(0xFF4E4246), pv, Offset(x, y), 1.5.dp.toPx())
-            prev = Offset(x, y)
-            val flick = 0.65f + 0.35f * sin(t * (1.5f + (i % 3) * 0.4f) + i * 1.3f)
-            val c = WarmBulbs[i % WarmBulbs.size]
-            val bulb = Offset(x, y + 4.dp.toPx())
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(c.copy(alpha = 0.5f * flick), Color.Transparent),
-                    center = bulb,
-                    radius = 9.dp.toPx()
-                ),
-                9.dp.toPx(),
-                bulb
-            )
-            drawCircle(c.copy(alpha = 0.55f + 0.45f * flick), 3.dp.toPx(), bulb)
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// 4. Салют (залпы над городом + обратный отсчёт)
-// ---------------------------------------------------------------------------------------------
-
-private val FwColors = listOf(
-    Color(0xFFFF5C7A), Color(0xFFFFD166), Color(0xFF4ADE80),
-    Color(0xFF60A5FA), Color(0xFFC084FC), Color(0xFFFFFFFF)
-)
-
-private class Tower(val x: Float, val wFrac: Float, val hDp: Float, val seed: Int)
-
-private fun makeSkyline(seed: Int): List<Tower> {
-    val r = Random(seed)
-    val out = ArrayList<Tower>()
-    var x = 0f
-    while (x < 1f) {
-        val wd = 0.035f + r.nextFloat() * 0.04f
-        out.add(Tower(x, wd, 12f + r.nextFloat() * 18f, r.nextInt(1000)))
-        x += wd
-    }
-    return out
-}
-
-private fun DrawScope.drawSkyline(towers: List<Tower>, t: Float) {
-    val w = size.width
-    val h = size.height
-    for (tw in towers) {
-        val bw = tw.wFrac * w
-        val bh = tw.hDp.dp.toPx()
-        val x = tw.x * w
-        drawRect(Color(0xFF0A0E1C), Offset(x, h - bh), Size(bw + 1f, bh))
-        val rows = (bh / 8.dp.toPx()).toInt().coerceAtLeast(1)
-        for (c in 0 until 3) {
-            for (r in 0 until rows) {
-                val hsh = (tw.seed + c * 31 + r * 17) % 10
-                if (hsh < 4 && sin(t * 0.4f + hsh * 1.7f + c + r) > -0.3f) {
-                    drawRect(
-                        Color(0xFFFFD166).copy(alpha = 0.6f),
-                        Offset(x + bw * (0.18f + 0.28f * c), h - bh + 4.dp.toPx() + r * 8.dp.toPx()),
-                        Size(bw * 0.14f, 3.dp.toPx())
-                    )
+                val themes = NyTheme.values().toList()
+                if (narrow) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        themes.forEach { t -> ThemeCard(t, t == current, onClick = { onSelect(t) }, Modifier.fillMaxWidth()) }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        themes.forEach { t -> ThemeCard(t, t == current, onClick = { onSelect(t) }, Modifier.weight(1f)) }
+                    }
                 }
+
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Выбор запоминается. Закрыть окно — «Назад».",
+                    color = PickerMuted,
+                    fontSize = 12.sp
+                )
             }
         }
     }
 }
 
-private fun DrawScope.drawFirework(t: Float, slot: Int, offset: Float) {
-    val period = 5.0f
-    val tt = t + offset
-    val cycle = floor(tt / period).toInt()
-    val local = tt - cycle * period
-    val r = Random(cycle * 131 + slot * 17 + 7)
-    val w = size.width
-    val h = size.height
-    val cx = w * (0.12f + 0.76f * r.nextFloat())
-    val cy = h * (0.14f + 0.34f * r.nextFloat())
-    val color = FwColors[r.nextInt(FwColors.size)]
-    val maxR = minOf(w, h) * (0.16f + 0.10f * r.nextFloat())
-    val riseT = 0.7f
-    if (local < riseT) {
-        val p = local / riseT
-        val y = h - (h - cy) * (1f - (1f - p) * (1f - p))
-        drawCircle(NySnow.copy(alpha = 0.9f), 2.dp.toPx(), Offset(cx, y))
-        return
-    }
-    val e = (local - riseT) / 2.2f
-    if (e > 1f) return
-    val n = 34
-    val rad = maxR * (1f - (1f - e).pow(3))
-    val fall = h * 0.10f * e * e
-    val alpha = (1f - e).coerceIn(0f, 1f)
-    for (k in 0 until n) {
-        val a = k * (2f * PI.toFloat() / n)
-        drawCircle(
-            color.copy(alpha = alpha),
-            (2.4f * (1f - 0.5f * e)).dp.toPx(),
-            Offset(cx + cos(a) * rad, cy + sin(a) * rad + fall)
-        )
-        val rad2 = rad * 0.86f
-        drawCircle(
-            color.copy(alpha = alpha * 0.45f),
-            1.6f.dp.toPx(),
-            Offset(cx + cos(a) * rad2, cy + sin(a) * rad2 + fall * 0.8f)
-        )
-    }
-    if (e < 0.12f) {
-        drawCircle(Color.White.copy(alpha = (0.12f - e) / 0.12f * 0.6f), maxR * 0.25f, Offset(cx, cy))
-    }
-}
-
 @Composable
-private fun FireworksBackground(modifier: Modifier) {
-    val time = rememberAnimTime()
-    val stars = remember { makeStars(50, 21, 0.6f) }
-    val towers = remember { makeSkyline(8) }
-    Canvas(modifier = modifier) {
-        val t = time.value
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF050A1A), Color(0xFF1A1030), Color(0xFF10090C))))
-        drawStars(stars, t, 0.7f)
-        drawFirework(t, 0, 0f)
-        drawFirework(t, 1, 1.3f)
-        drawFirework(t, 2, 2.6f)
-        drawFirework(t, 3, 3.8f)
-        drawSkyline(towers, t)
+private fun ThemeCard(theme: NyTheme, selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    var focused by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    if (selected) {
+        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    }
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                val sc = if (focused) 1.04f else 1f
+                scaleX = sc
+                scaleY = sc
+            }
+            .clip(shape)
+            .background(PickerCard)
+            .border(
+                width = if (focused) 3.dp else if (selected) 2.dp else 1.dp,
+                color = when {
+                    focused -> NyGold
+                    selected -> NyGold.copy(alpha = 0.75f)
+                    else -> Color.White.copy(alpha = 0.08f)
+                },
+                shape = shape
+            )
+            .focusRequester(focus)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(10.dp)
+    ) {
+        ThemePreview(
+            theme,
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .clip(RoundedCornerShape(10.dp))
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${theme.glyph}  ${theme.title}", color = PickerText, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (selected) {
+                Text("✓ Выбрано", color = NyGold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(theme.subtitle, color = PickerMuted, fontSize = 12.sp, lineHeight = 16.sp)
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Обратный отсчёт до Нового года
-// ---------------------------------------------------------------------------------------------
-
-internal fun newYearCountdownText(): String {
-    val now = Calendar.getInstance()
-    if (now.get(Calendar.MONTH) != Calendar.DECEMBER) return "С Новым годом!"
-    val ny = Calendar.getInstance().apply {
-        set(now.get(Calendar.YEAR) + 1, Calendar.JANUARY, 1, 0, 0, 0)
-        set(Calendar.MILLISECOND, 0)
+/** Статичное превью темы (один кадр, без анимации — окно выбора должно открываться мгновенно). */
+@Composable
+private fun ThemePreview(theme: NyTheme, modifier: Modifier) {
+    val stars = remember { makeStars(26, 31, 0.5f) }
+    val flakes = remember { makeFlakes(26, 41, 0.8f, 2.2f, 0.03f, 0.05f) }
+    val pines = remember { makePines(7, 9) }
+    Canvas(modifier = modifier) {
+        when (theme) {
+            NyTheme.SNOWFALL -> {
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF0B1730), Color(0xFF16263F), Color(0xFF10090C))))
+                drawPines(pines, 0.6f)
+                drawHills(NySnowShadow.copy(alpha = 0.8f), NySnow.copy(alpha = 0.95f))
+                drawFlakes(flakes, 0.45f, NySnow.copy(alpha = 0.8f))
+            }
+            NyTheme.AURORA -> {
+                drawRect(Brush.verticalGradient(listOf(Color(0xFF040F1F), Color(0xFF0A1D2E), Color(0xFF10090C))))
+                drawStars(stars, 1.3f)
+                drawAurora(2.2f)
+                drawHills(NySnowShadow.copy(alpha = 0.55f), NySnow.copy(alpha = 0.9f))
+            }
+            NyTheme.CLASSIC -> {
+                drawRect(Color(0xFF10090C))
+                // схематичный «каталог»: шапка и три карточки
+                drawRoundRect(NyGold, Offset(size.width * 0.06f, size.height * 0.08f), Size(size.width * 0.22f, size.height * 0.06f), CornerRadius(4.dp.toPx()))
+                drawRoundRect(Color(0xFF741D32), Offset(size.width * 0.06f, size.height * 0.20f), Size(size.width * 0.16f, size.height * 0.08f), CornerRadius(5.dp.toPx()))
+                drawRoundRect(Color(0xFF211116), Offset(size.width * 0.24f, size.height * 0.20f), Size(size.width * 0.16f, size.height * 0.08f), CornerRadius(5.dp.toPx()))
+                val cw = size.width * 0.27f
+                for (i in 0 until 3) {
+                    val x = size.width * 0.06f + i * (cw + size.width * 0.045f)
+                    drawRoundRect(Color(0xFF211116), Offset(x, size.height * 0.40f), Size(cw, size.height * 0.52f), CornerRadius(8.dp.toPx()))
+                    drawRoundRect(Color(0xFF10090C), Offset(x + cw * 0.07f, size.height * 0.44f), Size(cw * 0.86f, size.height * 0.30f), CornerRadius(5.dp.toPx()))
+                    drawRoundRect(Color(0xFFF7EDE8).copy(alpha = 0.8f), Offset(x + cw * 0.07f, size.height * 0.79f), Size(cw * 0.6f, size.height * 0.035f), CornerRadius(3.dp.toPx()))
+                    drawRoundRect(Color(0xFFB9A5A5).copy(alpha = 0.6f), Offset(x + cw * 0.07f, size.height * 0.85f), Size(cw * 0.4f, size.height * 0.03f), CornerRadius(3.dp.toPx()))
+                }
+            }
+        }
     }
-    val days = ceil((ny.timeInMillis - now.timeInMillis) / 86_400_000.0).toInt().coerceAtLeast(1)
-    val word = when {
-        days % 100 in 11..14 -> "дней"
-        days % 10 == 1 -> "день"
-        days % 10 in 2..4 -> "дня"
-        else -> "дней"
-    }
-    return "До Нового года: $days $word"
 }
