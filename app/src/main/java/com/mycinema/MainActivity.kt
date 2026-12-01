@@ -290,7 +290,13 @@ fun CinemaApp() {
     val prefs = remember { context.getSharedPreferences("mycinema", 0) }
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val isPhone = screenWidthDp < 600
-    val isCompactHeader = screenWidthDp < 840
+    val isTv = remember {
+        (context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
+            Configuration.UI_MODE_TYPE_TELEVISION
+    }
+    // Бургер нужен на телефоне в любой ориентации (в ландшафте ширина телефона > 600dp)
+    val useBurger = !isTv && LocalConfiguration.current.smallestScreenWidthDp < 600
+    val isCompactHeader = screenWidthDp < 840 || useBurger
 
     var ghConfig by remember {
         mutableStateOf(
@@ -325,10 +331,6 @@ fun CinemaApp() {
     }
 
     val newYearActive = remember { isNewYearPeriod() }
-    val isTv = remember {
-        (context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType ==
-            Configuration.UI_MODE_TYPE_TELEVISION
-    }
     val themes = NyTheme.values()
     var nyThemeIdx by remember {
         mutableIntStateOf(prefs.getInt("ny_theme", 1).coerceIn(0, themes.size - 1))
@@ -609,7 +611,7 @@ fun CinemaApp() {
                         }
 
                         // Адаптивная шапка: на телефоне 2 аккуратных ряда, на ТВ/планшете 1 ряд
-                        if (isPhone) {
+                        if (useBurger) {
                             var menuOpen by remember { mutableStateOf(false) }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
