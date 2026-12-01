@@ -1,11 +1,6 @@
 package com.mycinema
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -14,44 +9,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Size
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import java.util.Calendar
 import kotlin.math.PI
-import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.floor
-import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
-/**
- * Новогодние темы. Нужная тема выбирается кнопкой «Тема» в приложении.
- * Ненужные темы можно удалить: достаточно убрать пункт из enum и его функцию Background.
- */
-enum class NyTheme(val title: String, val glyph: String) {
-    CLASSIC("Классика", "★"),
-    AURORA("Северное сияние", "✦"),
-    SNOWFALL("Снегопад", "❄"),
-    COZY("Уютный вечер", "✿"),
-    FIREWORKS("Салют", "✹")
+enum class NyTheme(val title: String, val glyph: String, val isFestive: Boolean) {
+    SNOWFALL("Снегопад", "❄", true),
+    AURORA("Северное сияние", "✦", true),
+    CLASSIC("Классика", "🎬", false)
 }
 
 private val NyGold = Color(0xFFE0AE68)
 private val NySnow = Color(0xFFF3F7FA)
 private val NySnowShadow = Color(0xFFD5E2EC)
 
-// ---------------------------------------------------------------------------------------------
-// Общие вещи
-// ---------------------------------------------------------------------------------------------
-
-/** Таймер анимации в секундах. Ограничен по FPS, чтобы не грузить слабые ТВ. Читать только в draw. */
 @Composable
 internal fun rememberAnimTime(maxFps: Int = 30): State<Float> {
     val time = remember { mutableFloatStateOf(0f) }
@@ -68,9 +46,23 @@ internal fun rememberAnimTime(maxFps: Int = 30): State<Float> {
     return time
 }
 
-private class Flake(val x: Float, val y0: Float, val size: Float, val speed: Float, val sway: Float, val phase: Float)
+private class Flake(
+    val x: Float,
+    val y0: Float,
+    val size: Float,
+    val speed: Float,
+    val sway: Float,
+    val phase: Float
+)
 
-private fun makeFlakes(n: Int, seed: Int, sizeMin: Float, sizeMax: Float, speedMin: Float, speedMax: Float): List<Flake> {
+private fun makeFlakes(
+    n: Int,
+    seed: Int,
+    sizeMin: Float,
+    sizeMax: Float,
+    speedMin: Float,
+    speedMax: Float
+): List<Flake> {
     val r = Random(seed)
     return List(n) {
         Flake(
@@ -101,7 +93,13 @@ private class Star(val x: Float, val y: Float, val r: Float, val phase: Float, v
 private fun makeStars(n: Int, seed: Int, yMax: Float): List<Star> {
     val r = Random(seed)
     return List(n) {
-        Star(r.nextFloat(), r.nextFloat() * yMax, 0.6f + r.nextFloat() * 1.3f, r.nextFloat() * 6.28f, 0.8f + r.nextFloat() * 2.2f)
+        Star(
+            x = r.nextFloat(),
+            y = r.nextFloat() * yMax,
+            r = 0.6f + r.nextFloat() * 1.3f,
+            phase = r.nextFloat() * 6.28f,
+            rate = 0.8f + r.nextFloat() * 2.2f
+        )
     }
 }
 
@@ -139,56 +137,21 @@ private fun DrawScope.drawHills(back: Color, front: Color) {
     drawPath(p2, front)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Точки входа
-// ---------------------------------------------------------------------------------------------
-
-/** Фон всего экрана. Для CLASSIC ничего не рисует (классика рисуется в MainActivity). */
 @Composable
 internal fun NyBackground(theme: NyTheme, modifier: Modifier = Modifier) {
     when (theme) {
-        NyTheme.AURORA -> AuroraBackground(modifier)
         NyTheme.SNOWFALL -> SnowfallBackground(modifier)
-        NyTheme.COZY -> CozyBackground(modifier)
-        NyTheme.FIREWORKS -> FireworksBackground(modifier)
+        NyTheme.AURORA -> AuroraBackground(modifier)
         NyTheme.CLASSIC -> Unit
     }
 }
 
-/** Верхняя полоска: гирлянда (уютный вечер) или обратный отсчёт (салют). */
-@Composable
-internal fun NyTopBar(theme: NyTheme) {
-    when (theme) {
-        NyTheme.COZY -> {
-            CozyGarland()
-            Spacer(Modifier.height(4.dp))
-        }
-        NyTheme.FIREWORKS -> {
-            val text = remember { newYearCountdownText() }
-            Text(
-                text,
-                color = NyGold,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-            )
-        }
-        else -> Unit
-    }
-}
-
-/** Небольшое статичное украшение верхнего края карточки (без анимации, чтобы не грузить сетку). */
 @Composable
 internal fun NyCardDecor(theme: NyTheme, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         when (theme) {
-            NyTheme.AURORA -> drawRect(
-                Brush.horizontalGradient(listOf(Color(0xFF2EE6A6), Color(0xFF38B6FF), Color(0xFFB36BFF))),
-                size = Size(w, 3.dp.toPx()),
-                alpha = 0.85f
-            )
             NyTheme.SNOWFALL -> {
                 val cap = Path().apply {
                     moveTo(0f, 0f)
@@ -201,18 +164,8 @@ internal fun NyCardDecor(theme: NyTheme, modifier: Modifier = Modifier) {
                 }
                 drawPath(cap, NySnow.copy(alpha = 0.92f))
             }
-            NyTheme.COZY -> {
-                drawRect(
-                    Brush.verticalGradient(listOf(Color(0xFFFFB45A).copy(alpha = 0.35f), Color.Transparent)),
-                    size = Size(w, h)
-                )
-                drawRect(
-                    Brush.horizontalGradient(listOf(Color.Transparent, NyGold, Color.Transparent)),
-                    size = Size(w, 2.dp.toPx())
-                )
-            }
-            NyTheme.FIREWORKS -> drawRect(
-                Brush.horizontalGradient(listOf(Color(0xFFFF5C7A), Color(0xFFFFD166), Color(0xFF60A5FA))),
+            NyTheme.AURORA -> drawRect(
+                Brush.horizontalGradient(listOf(Color(0xFF2EE6A6), Color(0xFF38B6FF), Color(0xFFB36BFF))),
                 size = Size(w, 3.dp.toPx()),
                 alpha = 0.85f
             )
@@ -220,10 +173,6 @@ internal fun NyCardDecor(theme: NyTheme, modifier: Modifier = Modifier) {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// 1. Северное сияние
-// ---------------------------------------------------------------------------------------------
 
 @Composable
 private fun AuroraBackground(modifier: Modifier) {
@@ -289,18 +238,25 @@ private fun DrawScope.drawShootingStar(t: Float) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// 2. Снегопад (три слоя снега, ёлки с мигающими огоньками)
-// ---------------------------------------------------------------------------------------------
-
 private class Pine(val x: Float, val hDp: Float, val phase: Float)
 
 private fun makePines(n: Int, seed: Int): List<Pine> {
     val r = Random(seed)
-    return List(n) { i -> Pine((i + 0.2f + r.nextFloat() * 0.6f) / n, 22f + r.nextFloat() * 14f, r.nextFloat() * 6.28f) }
+    return List(n) { i ->
+        Pine(
+            x = (i + 0.2f + r.nextFloat() * 0.6f) / n,
+            hDp = 22f + r.nextFloat() * 14f,
+            phase = r.nextFloat() * 6.28f
+        )
+    }
 }
 
-private val PineLights = listOf(Color(0xFFFF4D4D), Color(0xFFE0AE68), Color(0xFF60A5FA), Color(0xFF4ADE80))
+private val PineLights = listOf(
+    Color(0xFFFF4D4D),
+    NyGold,
+    Color(0xFF60A5FA),
+    Color(0xFF4ADE80)
+)
 
 private fun DrawScope.drawPines(pines: List<Pine>, t: Float) {
     val w = size.width
@@ -346,225 +302,255 @@ private fun SnowfallBackground(modifier: Modifier) {
         drawFlakes(near, t, NySnow.copy(alpha = 0.85f))
     }
 }
+```[cite: 2]
 
-// ---------------------------------------------------------------------------------------------
-// 3. Уютный вечер (тёплые огоньки, камин, мигающая гирлянда)
-// ---------------------------------------------------------------------------------------------
+---
 
-private class Bokeh(val x: Float, val y0: Float, val rDp: Float, val speed: Float, val phase: Float, val color: Color)
+### 2. Фоновая музыка из `StolzAn/mycinema-catalog/music` (по кругу + загрузка из админки)
 
-private val BokehColors = listOf(
-    Color(0xFFE0AE68), Color(0xFFFFC875), Color(0xFFFF7A59), Color(0xFFFFE3A3), Color(0xFFB5384F)
-)
+Создай файл `BackgroundMusicManager.kt`. Он:
+1. Запрашивает список файлов из `[https://api.github.com/repos/](https://api.github.com/repos/){owner}/{repo}/contents/music?ref={branch}` и фильтрует аудиофайлы (`.mp3`, `.m4a`, `.aac`, `.ogg`, `.wav`).
+2. Проигрывает треки по очереди на небольшой громкости (`0.14f`), а когда доходит до конца списка — автоматически начинает **второй, третий и последующие круги** (`index = (index + 1) % tracks.size`).
+3. Автоматически ставит музыку на паузу, когда открыт видеоплеер или приложение ушло в фон, и мягко возобновляет при возврате на главный экран.
+4. Умеет загружать выбранный аудиофайл с устройства прямо в папку `music/<имя_файла>` репозитория GitHub через Contents API.
 
-private fun makeBokeh(n: Int, seed: Int): List<Bokeh> {
-    val r = Random(seed)
-    return List(n) {
-        Bokeh(
-            x = r.nextFloat(),
-            y0 = r.nextFloat(),
-            rDp = 10f + r.nextFloat() * 34f,
-            speed = 0.008f + r.nextFloat() * 0.02f,
-            phase = r.nextFloat() * 6.28f,
-            color = BokehColors[r.nextInt(BokehColors.size)]
-        )
-    }
-}
+```kotlin
+package com.mycinema
 
-@Composable
-private fun CozyBackground(modifier: Modifier) {
-    val time = rememberAnimTime()
-    val bokeh = remember { makeBokeh(22, 4) }
-    Canvas(modifier = modifier) {
-        val t = time.value
-        val w = size.width
-        val h = size.height
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF1C0B0E), Color(0xFF2B1411), Color(0xFF10090C))))
-        val flicker = 0.20f + 0.05f * sin(t * 7f) + 0.03f * sin(t * 13.3f)
-        drawRect(
-            Brush.radialGradient(
-                listOf(Color(0xFFFF8A3D).copy(alpha = flicker), Color.Transparent),
-                center = Offset(w * 0.5f, h),
-                radius = w * 0.7f
-            )
-        )
-        for (b in bokeh) {
-            val prog = (((b.y0 - t * b.speed) % 1f) + 1f) % 1f
-            val center = Offset(b.x * w + sin(t * 0.4f + b.phase) * 20.dp.toPx(), prog * h)
-            val a = 0.10f + 0.14f * (0.5f + 0.5f * sin(t * 0.9f + b.phase))
-            val r = b.rDp.dp.toPx()
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(b.color.copy(alpha = a), b.color.copy(alpha = a * 0.4f), Color.Transparent),
-                    center = center,
-                    radius = r
-                ),
-                r,
-                center
-            )
-        }
-    }
-}
+import android.content.Context
+import android.media.MediaPlayer
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
-private val WarmBulbs = listOf(Color(0xFFFFC875), Color(0xFFFF7A59), Color(0xFFFFE3A3), Color(0xFFE0AE68))
+object BackgroundMusicManager {
+    private var mediaPlayer: MediaPlayer? = null
+    private var trackUrls: List<String> = emptyList()
+    private var currentIndex: Int = 0
+    private var shouldPlay: Boolean = false
+    private var isPrepared: Boolean = false
+    private var baseVolume: Float = 0.14f
 
-@Composable
-private fun CozyGarland() {
-    val time = rememberAnimTime()
-    Canvas(modifier = Modifier.fillMaxWidth().height(22.dp)) {
-        val t = time.value
-        val n = 18
-        val step = size.width / n
-        var prev: Offset? = null
-        for (i in 0 until n) {
-            val x = step * i + step / 2f
-            val sag = sin(PI.toFloat() * (i + 0.5f) / n)
-            val y = 4.dp.toPx() + sag * 8.dp.toPx() + sin(t * 1.2f + i * 0.7f) * 1.2f.dp.toPx()
-            val pv = prev
-            if (pv != null) drawLine(Color(0xFF4E4246), pv, Offset(x, y), 1.5.dp.toPx())
-            prev = Offset(x, y)
-            val flick = 0.65f + 0.35f * sin(t * (1.5f + (i % 3) * 0.4f) + i * 1.3f)
-            val c = WarmBulbs[i % WarmBulbs.size]
-            val bulb = Offset(x, y + 4.dp.toPx())
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(c.copy(alpha = 0.5f * flick), Color.Transparent),
-                    center = bulb,
-                    radius = 9.dp.toPx()
-                ),
-                9.dp.toPx(),
-                bulb
-            )
-            drawCircle(c.copy(alpha = 0.55f + 0.45f * flick), 3.dp.toPx(), bulb)
-        }
-    }
-}
+    private val audioExtensions = setOf(".mp3", ".m4a", ".aac", ".ogg", ".wav")
 
-// ---------------------------------------------------------------------------------------------
-// 4. Салют (залпы над городом + обратный отсчёт)
-// ---------------------------------------------------------------------------------------------
+    suspend fun fetchPlaylistFromGitHub(cfg: GitHubConfig, musicFolder: String = "music"): List<String> =
+        withContext(Dispatchers.IO) {
+            val owner = cfg.owner.trim()
+            val repo = cfg.repo.trim()
+            val folder = musicFolder.trim().trim('/')
+            val branch = cfg.branch.trim().ifBlank { "main" }
+            if (owner.isBlank() || repo.isBlank()) return@withContext emptyList()
 
-private val FwColors = listOf(
-    Color(0xFFFF5C7A), Color(0xFFFFD166), Color(0xFF4ADE80),
-    Color(0xFF60A5FA), Color(0xFFC084FC), Color(0xFFFFFFFF)
-)
-
-private class Tower(val x: Float, val wFrac: Float, val hDp: Float, val seed: Int)
-
-private fun makeSkyline(seed: Int): List<Tower> {
-    val r = Random(seed)
-    val out = ArrayList<Tower>()
-    var x = 0f
-    while (x < 1f) {
-        val wd = 0.035f + r.nextFloat() * 0.04f
-        out.add(Tower(x, wd, 12f + r.nextFloat() * 18f, r.nextInt(1000)))
-        x += wd
-    }
-    return out
-}
-
-private fun DrawScope.drawSkyline(towers: List<Tower>, t: Float) {
-    val w = size.width
-    val h = size.height
-    for (tw in towers) {
-        val bw = tw.wFrac * w
-        val bh = tw.hDp.dp.toPx()
-        val x = tw.x * w
-        drawRect(Color(0xFF0A0E1C), Offset(x, h - bh), Size(bw + 1f, bh))
-        val rows = (bh / 8.dp.toPx()).toInt().coerceAtLeast(1)
-        for (c in 0 until 3) {
-            for (r in 0 until rows) {
-                val hsh = (tw.seed + c * 31 + r * 17) % 10
-                if (hsh < 4 && sin(t * 0.4f + hsh * 1.7f + c + r) > -0.3f) {
-                    drawRect(
-                        Color(0xFFFFD166).copy(alpha = 0.6f),
-                        Offset(x + bw * (0.18f + 0.28f * c), h - bh + 4.dp.toPx() + r * 8.dp.toPx()),
-                        Size(bw * 0.14f, 3.dp.toPx())
-                    )
+            val encodedBranch = URLEncoder.encode(branch, "UTF-8")
+            val apiUrl = "https://api.github.com/repos/$owner/$repo/contents/$folder?ref=$encodedBranch"
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/vnd.github+json")
+                if (cfg.token.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer ${cfg.token.trim()}")
                 }
+                connectTimeout = 8000
+                readTimeout = 8000
+            }
+
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("GitHub music list HTTP ${conn.responseCode}")
+            }
+
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val arr = JSONArray(body)
+            val result = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("type") != "file") continue
+                val name = obj.optString("name")
+                val lower = name.lowercase()
+                if (audioExtensions.any { lower.endsWith(it) }) {
+                    val rawUrl = obj.optString("download_url")
+                        .ifBlank { cfg.rawUrlFor("$folder/$name") }
+                    result.add(rawUrl)
+                }
+            }
+            result
+        }
+
+    fun setPlaylist(urls: List<String>, active: Boolean) {
+        val changed = urls != trackUrls
+        trackUrls = urls
+        shouldPlay = active && urls.isNotEmpty()
+        if (changed) {
+            currentIndex = 0
+            stopInternal()
+            if (shouldPlay) playIndex(0)
+        } else if (!shouldPlay) {
+            pause()
+        } else if (isPrepared) {
+            resume()
+        } else if (urls.isNotEmpty()) {
+            playIndex(currentIndex)
+        }
+    }
+
+    fun setActive(active: Boolean) {
+        shouldPlay = active && trackUrls.isNotEmpty()
+        if (!shouldPlay) {
+            pause()
+        } else if (isPrepared) {
+            resume()
+        } else if (trackUrls.isNotEmpty()) {
+            playIndex(currentIndex)
+        }
+    }
+
+    fun pause() {
+        runCatching {
+            if (mediaPlayer?.isPlaying == true) {
+                mediaPlayer?.pause()
             }
         }
     }
-}
 
-private fun DrawScope.drawFirework(t: Float, slot: Int, offset: Float) {
-    val period = 5.0f
-    val tt = t + offset
-    val cycle = floor(tt / period).toInt()
-    val local = tt - cycle * period
-    val r = Random(cycle * 131 + slot * 17 + 7)
-    val w = size.width
-    val h = size.height
-    val cx = w * (0.12f + 0.76f * r.nextFloat())
-    val cy = h * (0.14f + 0.34f * r.nextFloat())
-    val color = FwColors[r.nextInt(FwColors.size)]
-    val maxR = minOf(w, h) * (0.16f + 0.10f * r.nextFloat())
-    val riseT = 0.7f
-    if (local < riseT) {
-        val p = local / riseT
-        val y = h - (h - cy) * (1f - (1f - p) * (1f - p))
-        drawCircle(NySnow.copy(alpha = 0.9f), 2.dp.toPx(), Offset(cx, y))
-        return
+    fun resume() {
+        if (!shouldPlay || trackUrls.isEmpty()) return
+        runCatching {
+            if (isPrepared && mediaPlayer != null) {
+                mediaPlayer?.setVolume(baseVolume, baseVolume)
+                mediaPlayer?.start()
+            } else {
+                playIndex(currentIndex)
+            }
+        }
     }
-    val e = (local - riseT) / 2.2f
-    if (e > 1f) return
-    val n = 34
-    val rad = maxR * (1f - (1f - e).pow(3))
-    val fall = h * 0.10f * e * e
-    val alpha = (1f - e).coerceIn(0f, 1f)
-    for (k in 0 until n) {
-        val a = k * (2f * PI.toFloat() / n)
-        drawCircle(
-            color.copy(alpha = alpha),
-            (2.4f * (1f - 0.5f * e)).dp.toPx(),
-            Offset(cx + cos(a) * rad, cy + sin(a) * rad + fall)
-        )
-        val rad2 = rad * 0.86f
-        drawCircle(
-            color.copy(alpha = alpha * 0.45f),
-            1.6f.dp.toPx(),
-            Offset(cx + cos(a) * rad2, cy + sin(a) * rad2 + fall * 0.8f)
-        )
-    }
-    if (e < 0.12f) {
-        drawCircle(Color.White.copy(alpha = (0.12f - e) / 0.12f * 0.6f), maxR * 0.25f, Offset(cx, cy))
-    }
-}
 
-@Composable
-private fun FireworksBackground(modifier: Modifier) {
-    val time = rememberAnimTime()
-    val stars = remember { makeStars(50, 21, 0.6f) }
-    val towers = remember { makeSkyline(8) }
-    Canvas(modifier = modifier) {
-        val t = time.value
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF050A1A), Color(0xFF1A1030), Color(0xFF10090C))))
-        drawStars(stars, t, 0.7f)
-        drawFirework(t, 0, 0f)
-        drawFirework(t, 1, 1.3f)
-        drawFirework(t, 2, 2.6f)
-        drawFirework(t, 3, 3.8f)
-        drawSkyline(towers, t)
+    fun release() {
+        shouldPlay = false
+        stopInternal()
     }
-}
 
-// ---------------------------------------------------------------------------------------------
-// Обратный отсчёт до Нового года
-// ---------------------------------------------------------------------------------------------
+    private fun stopInternal() {
+        isPrepared = false
+        runCatching {
+            mediaPlayer?.stop()
+        }
+        runCatching {
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+    }
 
-internal fun newYearCountdownText(): String {
-    val now = Calendar.getInstance()
-    if (now.get(Calendar.MONTH) != Calendar.DECEMBER) return "С Новым годом!"
-    val ny = Calendar.getInstance().apply {
-        set(now.get(Calendar.YEAR) + 1, Calendar.JANUARY, 1, 0, 0, 0)
-        set(Calendar.MILLISECOND, 0)
+    private fun playIndex(idx: Int) {
+        if (trackUrls.isEmpty()) return
+        currentIndex = ((idx % trackUrls.size) + trackUrls.size) % trackUrls.size
+        val url = trackUrls[currentIndex]
+
+        stopInternal()
+        val mp = MediaPlayer()
+        mediaPlayer = mp
+        try {
+            mp.setDataSource(url)
+            mp.setVolume(baseVolume, baseVolume)
+            mp.isLooping = trackUrls.size == 1
+            mp.setOnPreparedListener { player ->
+                isPrepared = true
+                player.setVolume(baseVolume, baseVolume)
+                if (shouldPlay) player.start()
+            }
+            mp.setOnCompletionListener {
+                if (trackUrls.size > 1 && shouldPlay) {
+                    playIndex((currentIndex + 1) % trackUrls.size)
+                }
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                if (trackUrls.size > 1 && shouldPlay) {
+                    playIndex((currentIndex + 1) % trackUrls.size)
+                    true
+                } else {
+                    false
+                }
+            }
+            mp.prepareAsync()
+        } catch (_: Exception) {
+            if (trackUrls.size > 1 && shouldPlay) {
+                playIndex((currentIndex + 1) % trackUrls.size)
+            }
+        }
     }
-    val days = ceil((ny.timeInMillis - now.timeInMillis) / 86_400_000.0).toInt().coerceAtLeast(1)
-    val word = when {
-        days % 100 in 11..14 -> "дней"
-        days % 10 == 1 -> "день"
-        days % 10 in 2..4 -> "дня"
-        else -> "дней"
+
+    fun resolveAudioFileName(context: Context, uri: Uri): String {
+        var displayName: String? = null
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (col >= 0) displayName = cursor.getString(col)
+                }
+            }
+        val cleaned = (displayName ?: "track_${System.currentTimeMillis()}.mp3")
+            .trim()
+            .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+            .replace(Regex("\\s+"), "_")
+        return if (audioExtensions.any { cleaned.lowercase().endsWith(it) }) cleaned else "$cleaned.mp3"
     }
-    return "До Нового года: $days $word"
+
+    suspend fun uploadAudioToGitHub(
+        context: Context,
+        cfg: GitHubConfig,
+        uri: Uri,
+        musicFolder: String = "music"
+    ): String = withContext(Dispatchers.IO) {
+        if (!cfg.isValid) throw IllegalStateException("Заполните токен и настройки GitHub")
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("Не удалось прочитать аудиофайл")
+        if (bytes.isEmpty()) throw IllegalStateException("Аудиофайл пустой")
+
+        val fileName = resolveAudioFileName(context, uri)
+        val path = "${musicFolder.trim().trim('/')}/$fileName"
+        val apiUrl = "https://api.github.com/repos/${cfg.owner.trim()}/${cfg.repo.trim()}/contents/$path"
+
+        val existingSha = runCatching {
+            val getConn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Authorization", "Bearer ${cfg.token.trim()}")
+                setRequestProperty("Accept", "application/vnd.github+json")
+                connectTimeout = 10000
+                readTimeout = 10000
+            }
+            if (getConn.responseCode == 200) {
+                val body = getConn.inputStream.bufferedReader().use { it.readText() }
+                JSONObject(body).optString("sha").takeIf { it.isNotBlank() }
+            } else null
+        }.getOrNull()
+
+        val payload = JSONObject().apply {
+            put("message", "Add background music $fileName")
+            put("content", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            put("branch", cfg.branch.trim().ifBlank { "main" })
+            if (existingSha != null) put("sha", existingSha)
+        }
+
+        val putConn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer ${cfg.token.trim()}")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            connectTimeout = 20000
+            readTimeout = 20000
+        }
+        putConn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+
+        val code = putConn.responseCode
+        if (code !in 200..299) {
+            val err = putConn.errorStream?.bufferedReader()?.use { it.readText() } ?: "HTTP $code"
+            throw IllegalStateException("Ошибка загрузки трека: $err")
+        }
+        fileName
+    }
 }
