@@ -27,6 +27,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -54,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -97,6 +101,14 @@ private val SnowWhite = Color(0xFFF3F7FA)
 private val SnowShadow = Color(0xFFD5E2EC)
 private val TextMain = Color(0xFFF7EDE8)
 private val Muted = Color(0xFFB9A5A5)
+
+enum class NewYearStyle(val title: String, val shortLabel: String) {
+    TREE_GARLAND("Ёлка и огоньки", "🎄 Ёлка"),
+    AURORA("Северное сияние", "🌌 Сияние"),
+    GOLDEN_SPARKS("Золотой праздник", "✨ Золото"),
+    BLIZZARD("Метель и иней", "❄ Метель"),
+    NONE("Без декора", "Обычный")
+}
 
 private val AdBlockedHosts = setOf(
     "doubleclick.net",
@@ -313,14 +325,30 @@ fun CinemaApp() {
     var selectedVideo by remember { mutableStateOf<VideoItem?>(null) }
     var showAddScreen by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showBurgerMenu by remember { mutableStateOf(false) }
     var watched by remember {
         mutableStateOf(prefs.getStringSet("watched", emptySet())?.toSet() ?: emptySet())
     }
 
-    val newYearActive = remember { isNewYearPeriod() }
+    val newYearPeriod = remember { isNewYearPeriod() }
+    var nyStyle by remember {
+        mutableStateOf(
+            runCatching {
+                NewYearStyle.valueOf(prefs.getString("ny_style", NewYearStyle.TREE_GARLAND.name)!!)
+            }.getOrDefault(NewYearStyle.TREE_GARLAND)
+        )
+    }
+    val activeStyle = if (newYearPeriod) nyStyle else NewYearStyle.NONE
+    val showNewYearTab = newYearPeriod || activeStyle != NewYearStyle.NONE
+
+    fun selectNewYearStyle(style: NewYearStyle) {
+        nyStyle = style
+        prefs.edit().putString("ny_style", style.name).apply()
+    }
+
     val baseCategories = listOf("Главная", "Мультфильмы", "Мультсериалы", "Фильмы")
-    val categories = remember(newYearActive) {
-        if (newYearActive) listOf("Главная", "С Новым Годом!") + baseCategories.drop(1)
+    val categories = remember(showNewYearTab) {
+        if (showNewYearTab) listOf("Главная", "С Новым Годом!") + baseCategories.drop(1)
         else baseCategories
     }
 
@@ -443,7 +471,7 @@ fun CinemaApp() {
             background = Bg,
             surface = Panel,
             primary = Gold,
-            secondary = if (newYearActive) PineGreen else Burgundy,
+            secondary = if (activeStyle != NewYearStyle.NONE) PineGreen else Burgundy,
             onBackground = TextMain,
             onSurface = TextMain
         )
@@ -565,9 +593,10 @@ fun CinemaApp() {
                         .fillMaxSize()
                         .background(Bg)
                 ) {
-                    if (newYearActive) {
-                        SnowflakesBackground(modifier = Modifier.fillMaxSize())
-                    }
+                    AnimatedNewYearBackdrop(
+                        style = activeStyle,
+                        modifier = Modifier.fillMaxSize()
+                    )
 
                     Column(
                         Modifier
@@ -578,69 +607,39 @@ fun CinemaApp() {
                                 start = sidePadding,
                                 end = sidePadding,
                                 top = 8.dp,
-                                bottom = if (newYearActive) 24.dp else 8.dp
+                                bottom = if (activeStyle != NewYearStyle.NONE) 22.dp else 8.dp
                             )
                     ) {
-                        if (newYearActive) {
+                        if (activeStyle == NewYearStyle.TREE_GARLAND) {
                             NewYearGarlandBar()
                             Spacer(Modifier.height(4.dp))
                         }
 
-                        // Адаптивная шапка: на телефоне 2 аккуратных ряда, на ТВ/планшете 1 ряд
                         if (isPhone) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (newYearActive) {
+                                if (activeStyle == NewYearStyle.TREE_GARLAND) {
                                     ChristmasTreeGraphic(modifier = Modifier.size(width = 24.dp, height = 30.dp))
                                     Spacer(Modifier.width(4.dp))
                                 }
                                 Text("MY", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 Text(" CINEMA", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                                 Spacer(Modifier.weight(1f))
-                                OutlinedButton(
-                                    onClick = { refreshFromGitHub() },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Text(if (isSyncing) "..." else "↻", color = Gold, fontSize = 14.sp)
+                                if (isSyncing) {
+                                    Text("...", color = Gold, fontSize = 14.sp, modifier = Modifier.padding(end = 8.dp))
                                 }
-                                Spacer(Modifier.width(6.dp))
-                                OutlinedButton(
-                                    onClick = { showSettingsDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(34.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Panel)
+                                        .border(1.dp, Gold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                        .clickable { showBurgerMenu = true },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text("GitHub", color = TextMain, fontSize = 12.sp)
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Button(
-                                    onClick = { showAddScreen = true },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Burgundy, contentColor = TextMain),
-                                    modifier = Modifier.weight(1f).height(38.dp)
-                                ) {
-                                    Text("+ Добавить", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                Button(
-                                    onClick = {
-                                        val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
-                                        if (pool.isNotEmpty()) selectedVideo = pool.random()
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (newYearActive) PineGreen else Burgundy,
-                                        contentColor = TextMain
-                                    ),
-                                    modifier = Modifier.weight(1f).height(38.dp)
-                                ) {
-                                    Text("↝ Случайно", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("☰", color = Gold, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         } else {
@@ -651,7 +650,7 @@ fun CinemaApp() {
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())
                             ) {
-                                if (newYearActive) {
+                                if (activeStyle == NewYearStyle.TREE_GARLAND) {
                                     ChristmasTreeGraphic(modifier = Modifier.size(width = 28.dp, height = 34.dp))
                                 }
                                 Text("MY", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, softWrap = false)
@@ -664,7 +663,7 @@ fun CinemaApp() {
                                         onValueChange = { searchQuery = it },
                                         singleLine = true,
                                         placeholder = { Text("Поиск...", color = Muted, fontSize = 13.sp) },
-                                        modifier = Modifier.width(210.dp)
+                                        modifier = Modifier.width(200.dp)
                                     )
                                 }
 
@@ -694,12 +693,17 @@ fun CinemaApp() {
                                     },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (newYearActive) PineGreen else Burgundy,
+                                        containerColor = if (activeStyle != NewYearStyle.NONE) PineGreen else Burgundy,
                                         contentColor = TextMain
                                     )
                                 ) {
                                     Text("↝ Случайно", color = TextMain, softWrap = false, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
+
+                                NewYearStyleSwitcher(
+                                    currentStyle = activeStyle,
+                                    onSelect = { selectNewYearStyle(it) }
+                                )
                             }
                         }
 
@@ -724,6 +728,20 @@ fun CinemaApp() {
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
+                        }
+
+                        if (!isPhone && isCompactHeader) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Стиль:", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp))
+                                NewYearStyleSwitcher(
+                                    currentStyle = activeStyle,
+                                    onSelect = { selectNewYearStyle(it) }
+                                )
+                            }
                         }
 
                         if (statusMessage != null) {
@@ -862,7 +880,7 @@ fun CinemaApp() {
                                                     posterHeight = cardPosterHeight,
                                                     posterRevision = posterRevision,
                                                     highlight = epWatched,
-                                                    newYearMode = newYearActive,
+                                                    nyStyle = activeStyle,
                                                     onClick = { selectedVideo = ep },
                                                     onToggleWatched = { toggleWatched(ep.id) },
                                                     onEdit = { editingItem = ep },
@@ -914,7 +932,7 @@ fun CinemaApp() {
                                                     posterRevision = posterRevision,
                                                     progress = progress,
                                                     highlight = watchedCount == eps.size && eps.isNotEmpty(),
-                                                    newYearMode = newYearActive,
+                                                    nyStyle = activeStyle,
                                                     onClick = { selectedSeries = seriesName },
                                                     onChangePoster = {
                                                         posterDialogTarget = PosterTarget.Series(
@@ -935,7 +953,7 @@ fun CinemaApp() {
                                                     posterHeight = cardPosterHeight,
                                                     posterRevision = posterRevision,
                                                     highlight = filmWatched,
-                                                    newYearMode = newYearActive,
+                                                    nyStyle = activeStyle,
                                                     onClick = { selectedVideo = film },
                                                     onToggleWatched = { toggleWatched(film.id) },
                                                     onEdit = { editingItem = film },
@@ -951,19 +969,47 @@ fun CinemaApp() {
                         }
                     }
 
-                    if (newYearActive) {
+                    if (activeStyle == NewYearStyle.TREE_GARLAND || activeStyle == NewYearStyle.BLIZZARD) {
                         BottomSnowdrift(
+                            deep = activeStyle == NewYearStyle.BLIZZARD,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(26.dp)
+                                .height(if (activeStyle == NewYearStyle.BLIZZARD) 32.dp else 24.dp)
                         )
                     }
                 }
             }
         }
 
-        // Диалог смены постера: файл с телефона ИЛИ прямая ссылка
+        if (showBurgerMenu) {
+            MobileBurgerDialog(
+                currentStyle = activeStyle,
+                isSyncing = isSyncing,
+                onDismiss = { showBurgerMenu = false },
+                onAdd = {
+                    showBurgerMenu = false
+                    showAddScreen = true
+                },
+                onRandom = {
+                    showBurgerMenu = false
+                    val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
+                    if (pool.isNotEmpty()) selectedVideo = pool.random()
+                },
+                onSync = {
+                    showBurgerMenu = false
+                    refreshFromGitHub()
+                },
+                onOpenGitHub = {
+                    showBurgerMenu = false
+                    showSettingsDialog = true
+                },
+                onSelectStyle = { style ->
+                    selectNewYearStyle(style)
+                }
+            )
+        }
+
         posterDialogTarget?.let { target ->
             PosterChangeDialog(
                 target = target,
@@ -996,6 +1042,226 @@ fun CinemaApp() {
                     showSettingsDialog = false
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun NewYearStyleSwitcher(
+    currentStyle: NewYearStyle,
+    onSelect: (NewYearStyle) -> Unit
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState())
+    ) {
+        NewYearStyle.entries.forEach { style ->
+            val selected = currentStyle == style
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (selected) Gold else Panel)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) Gold else Gold.copy(alpha = 0.28f),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .clickable { onSelect(style) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = style.shortLabel,
+                    color = if (selected) Bg else TextMain,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobileBurgerDialog(
+    currentStyle: NewYearStyle,
+    isSyncing: Boolean,
+    onDismiss: () -> Unit,
+    onAdd: () -> Unit,
+    onRandom: () -> Unit,
+    onSync: () -> Unit,
+    onOpenGitHub: () -> Unit,
+    onSelectStyle: (NewYearStyle) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Panel,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("Меню", color = Gold, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                Text("✕", color = Muted, modifier = Modifier.clickable(onClick = onDismiss).padding(4.dp))
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onAdd,
+                    colors = ButtonDefaults.buttonColors(containerColor = Burgundy, contentColor = TextMain),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("+ Добавить видео", fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = onRandom,
+                    colors = ButtonDefaults.buttonColors(containerColor = PineGreen, contentColor = Gold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("↝ Случайный выбор", fontWeight = FontWeight.SemiBold)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onSync, modifier = Modifier.weight(1f)) {
+                        Text(if (isSyncing) "Синхр..." else "↻ Обновить", color = Gold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = onOpenGitHub, modifier = Modifier.weight(1f)) {
+                        Text("GitHub", color = TextMain, fontSize = 12.sp)
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                Text("Новогодний стиль", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+
+                NewYearStyle.entries.forEach { style ->
+                    val selected = currentStyle == style
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) PanelElevated else Color.Transparent)
+                            .border(
+                                1.dp,
+                                if (selected) Gold.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.05f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onSelectStyle(style) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = style.title,
+                            color = if (selected) Gold else TextMain,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (selected) {
+                            Text("✓", color = Gold, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Закрыть", color = Gold) }
+        }
+    )
+}
+
+@Composable
+private fun AnimatedNewYearBackdrop(style: NewYearStyle, modifier: Modifier = Modifier) {
+    if (style == NewYearStyle.NONE) return
+
+    val infiniteTransition = rememberInfiniteTransition(label = "nyBackdrop")
+    val drift by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (style == NewYearStyle.BLIZZARD) 4200 else 7500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "snowDrift"
+    )
+    val pulse by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseAnim"
+    )
+
+    val particles = remember {
+        List(28) { idx ->
+            val x = ((idx * 37) % 100) / 100f
+            val y0 = ((idx * 53) % 100) / 100f
+            val radius = (2.5f + (idx % 4) * 1.4f)
+            val speed = 0.6f + (idx % 5) * 0.22f
+            Triple(x, y0, radius) to speed
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        when (style) {
+            NewYearStyle.AURORA -> {
+                val auroraBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF14B8A6).copy(alpha = 0.16f * pulse),
+                        Color(0xFF6366F1).copy(alpha = 0.11f * (1.35f - pulse)),
+                        Color.Transparent
+                    ),
+                    startY = 0f,
+                    endY = size.height * 0.45f
+                )
+                drawRect(brush = auroraBrush, size = Size(size.width, size.height * 0.45f))
+
+                particles.take(18).forEachIndexed { i, (base, _) ->
+                    val (rx, ry, r) = base
+                    val cx = size.width * ((rx + sin(drift * Math.PI * 2 + i).toFloat() * 0.03f).coerceIn(0f, 1f))
+                    val cy = size.height * ry
+                    val alpha = (0.12f + 0.25f * sin(pulse * Math.PI + i).toFloat()).coerceIn(0.05f, 0.4f)
+                    drawCircle(color = SnowWhite.copy(alpha = alpha), radius = r.dp.toPx(), center = Offset(cx, cy))
+                }
+            }
+
+            NewYearStyle.GOLDEN_SPARKS -> {
+                val glowBrush = Brush.radialGradient(
+                    colors = listOf(
+                        Gold.copy(alpha = 0.14f * pulse),
+                        Burgundy.copy(alpha = 0.08f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.18f),
+                    radius = size.maxDimension * 0.65f
+                )
+                drawRect(brush = glowBrush)
+
+                particles.forEachIndexed { i, (base, speed) ->
+                    val (rx, ry, r) = base
+                    val yProg = (ry + drift * speed * 0.35f) % 1f
+                    val xWobble = sin(drift * Math.PI * 2 * speed + i).toFloat() * 14.dp.toPx()
+                    val cx = size.width * rx + xWobble
+                    val cy = size.height * yProg
+                    val sparkAlpha = (0.18f + 0.32f * cos(pulse * Math.PI + i).toFloat()).coerceIn(0.08f, 0.55f)
+                    drawCircle(color = Gold.copy(alpha = sparkAlpha), radius = (r * 0.85f).dp.toPx(), center = Offset(cx, cy))
+                }
+            }
+
+            NewYearStyle.TREE_GARLAND, NewYearStyle.BLIZZARD -> {
+                val count = if (style == NewYearStyle.BLIZZARD) particles.size else 18
+                val speedMul = if (style == NewYearStyle.BLIZZARD) 1.5f else 0.75f
+                val windShift = if (style == NewYearStyle.BLIZZARD) 28.dp.toPx() else 10.dp.toPx()
+
+                particles.take(count).forEachIndexed { i, (base, speed) ->
+                    val (rx, ry, r) = base
+                    val yProg = (ry + drift * speed * speedMul) % 1f
+                    val xOffset = sin(drift * Math.PI * 2 + i).toFloat() * windShift
+                    val cx = size.width * rx + xOffset
+                    val cy = size.height * yProg
+                    val flakeAlpha = if (style == NewYearStyle.BLIZZARD) 0.24f else 0.14f
+                    drawCircle(color = SnowWhite.copy(alpha = flakeAlpha), radius = r.dp.toPx(), center = Offset(cx, cy))
+                }
+            }
+
+            NewYearStyle.NONE -> Unit
         }
     }
 }
@@ -1130,7 +1396,7 @@ private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
         drawRect(
             color = Color(0xFF5C3A21),
             topLeft = Offset(cx - w * 0.11f, h * 0.80f),
-            size = androidx.compose.ui.geometry.Size(w * 0.22f, h * 0.18f)
+            size = Size(w * 0.22f, h * 0.18f)
         )
         val tier1 = Path().apply {
             moveTo(cx, h * 0.36f)
@@ -1179,7 +1445,7 @@ private fun NewYearGarlandBar() {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400),
+            animation = tween(durationMillis = 1200),
             repeatMode = RepeatMode.Reverse
         ),
         label = "garlandPhase"
@@ -1214,63 +1480,33 @@ private fun NewYearGarlandBar() {
 }
 
 @Composable
-private fun SnowflakesBackground(modifier: Modifier = Modifier) {
-    val flakes = remember {
-        listOf(
-            Triple(0.06f, 0.14f, 10f), Triple(0.18f, 0.34f, 8f), Triple(0.28f, 0.18f, 12f),
-            Triple(0.42f, 0.28f, 9f), Triple(0.55f, 0.15f, 11f), Triple(0.68f, 0.36f, 10f),
-            Triple(0.81f, 0.20f, 13f), Triple(0.92f, 0.32f, 9f), Triple(0.11f, 0.62f, 11f),
-            Triple(0.25f, 0.76f, 9f), Triple(0.39f, 0.58f, 10f), Triple(0.52f, 0.72f, 8f),
-            Triple(0.66f, 0.60f, 12f), Triple(0.79f, 0.78f, 10f), Triple(0.90f, 0.64f, 11f)
-        )
-    }
-
-    Canvas(modifier = modifier) {
-        val flakeColor = SnowWhite.copy(alpha = 0.12f)
-        flakes.forEach { (rx, ry, radiusDp) ->
-            val cx = size.width * rx
-            val cy = size.height * ry
-            val r = radiusDp.dp.toPx()
-            for (arm in 0 until 3) {
-                val angle = Math.toRadians((arm * 60).toDouble())
-                val dx = (cos(angle) * r).toFloat()
-                val dy = (sin(angle) * r).toFloat()
-                drawLine(
-                    color = flakeColor,
-                    start = Offset(cx - dx, cy - dy),
-                    end = Offset(cx + dx, cy + dy),
-                    strokeWidth = 1.5.dp.toPx()
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BottomSnowdrift(modifier: Modifier = Modifier) {
+private fun BottomSnowdrift(deep: Boolean = false, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        val backAlpha = if (deep) 0.9f else 0.72f
+        val frontAlpha = if (deep) 0.98f else 0.88f
+
         val backDrift = Path().apply {
-            moveTo(0f, h * 0.45f)
-            quadraticTo(w * 0.18f, h * 0.05f, w * 0.38f, h * 0.38f)
-            quadraticTo(w * 0.62f, h * 0.72f, w * 0.82f, h * 0.20f)
-            quadraticTo(w * 0.92f, h * 0.05f, w, h * 0.32f)
+            moveTo(0f, h * 0.42f)
+            quadraticTo(w * 0.18f, h * 0.05f, w * 0.38f, h * 0.36f)
+            quadraticTo(w * 0.62f, h * 0.72f, w * 0.82f, h * 0.18f)
+            quadraticTo(w * 0.92f, h * 0.04f, w, h * 0.30f)
             lineTo(w, h)
             lineTo(0f, h)
             close()
         }
-        drawPath(backDrift, color = SnowShadow.copy(alpha = 0.75f))
+        drawPath(backDrift, color = SnowShadow.copy(alpha = backAlpha))
 
         val frontDrift = Path().apply {
-            moveTo(0f, h * 0.58f)
-            quadraticTo(w * 0.25f, h * 0.85f, w * 0.50f, h * 0.42f)
-            quadraticTo(w * 0.75f, h * 0.12f, w, h * 0.52f)
+            moveTo(0f, h * 0.56f)
+            quadraticTo(w * 0.25f, h * 0.85f, w * 0.50f, h * 0.40f)
+            quadraticTo(w * 0.75f, h * 0.10f, w, h * 0.50f)
             lineTo(w, h)
             lineTo(0f, h)
             close()
         }
-        drawPath(frontDrift, color = SnowWhite.copy(alpha = 0.92f))
+        drawPath(frontDrift, color = SnowWhite.copy(alpha = frontAlpha))
     }
 }
 
@@ -1301,13 +1537,20 @@ private fun VideoCard(
     posterRevision: Int = 0,
     progress: Float? = null,
     highlight: Boolean,
-    newYearMode: Boolean,
+    nyStyle: NewYearStyle,
     onClick: () -> Unit,
     onToggleWatched: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     onChangePoster: (() -> Unit)? = null
 ) {
     val posterBitmap = rememberRemoteImage(posterUrl, posterRevision)
+    val borderColor = when {
+        highlight -> Gold.copy(alpha = 0.7f)
+        nyStyle == NewYearStyle.GOLDEN_SPARKS -> Gold.copy(alpha = 0.35f)
+        nyStyle == NewYearStyle.AURORA -> Color(0xFF38BDF8).copy(alpha = 0.28f)
+        nyStyle == NewYearStyle.BLIZZARD -> SnowWhite.copy(alpha = 0.25f)
+        else -> Color.White.copy(alpha = 0.06f)
+    }
 
     Box(
         modifier = Modifier
@@ -1315,7 +1558,7 @@ private fun VideoCard(
             .background(Panel)
             .border(
                 width = 1.dp,
-                color = if (highlight) Gold.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f),
+                color = borderColor,
                 shape = RoundedCornerShape(10.dp)
             )
             .clickable(onClick = onClick)
@@ -1341,7 +1584,6 @@ private fun VideoCard(
                     Text("▶", color = Gold, fontSize = 34.sp)
                 }
 
-                // Кнопка отметки просмотра в левом верхнем углу (для фильмов и серий)
                 if (onToggleWatched != null) {
                     Box(
                         modifier = Modifier
@@ -1363,7 +1605,6 @@ private fun VideoCard(
                     }
                 }
 
-                // Кнопки редактирования и смены постера в правом верхнем углу
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
@@ -1431,7 +1672,7 @@ private fun VideoCard(
             )
         }
 
-        if (newYearMode) {
+        if (nyStyle == NewYearStyle.TREE_GARLAND || nyStyle == NewYearStyle.BLIZZARD) {
             CardSnowCap(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1950,7 +2191,6 @@ fun PlayerScreen(
         customFullscreenView = null
     }
 
-    // Управление системными панелями (status/navigation bar) в полноэкранном режиме
     DisposableEffect(customFullscreenView) {
         val window = (context as? Activity)?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -2168,7 +2408,6 @@ fun RutubeWebPlayer(
     val lifecycleOwner = LocalLifecycleOwner.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    // Остановка звука и JS при сворачивании приложения и корректная очистка при закрытии плеера
     DisposableEffect(lifecycleOwner, webViewRef) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
