@@ -331,14 +331,47 @@ fun CinemaApp() {
     }
 
     val newYearActive = remember { isNewYearPeriod() }
-    val themes = NyTheme.values()
-    var nyThemeIdx by remember {
-        mutableIntStateOf(prefs.getInt("ny_theme", 1).coerceIn(0, themes.size - 1))
+    // Тема хранится по имени (старый ключ ny_theme игнорируется): по умолчанию — «Снегопад»
+    var nyTheme by remember { mutableStateOf(NyTheme.fromName(prefs.getString("ny_theme_v2", null))) }
+    var showThemePicker by remember { mutableStateOf(false) }
+    // Украшения показываем только в новогодний период и не в «Классике»
+    val nyDecor = newYearActive && nyTheme != NyTheme.CLASSIC
+    fun selectTheme(t: NyTheme) {
+        nyTheme = t
+        prefs.edit().putString("ny_theme_v2", t.name).apply()
+        showThemePicker = false
     }
-    val nyTheme = themes[nyThemeIdx]
-    fun cycleTheme() {
-        nyThemeIdx = (nyThemeIdx + 1) % themes.size
-        prefs.edit().putInt("ny_theme", nyThemeIdx).apply()
+
+    // Фоновая музыка (песни из GitHub: папка music)
+    var showMusicManager by remember { mutableStateOf(false) }
+    var musicOn by remember { mutableStateOf(prefs.getBoolean("music_on", true)) }
+    val music = remember { MusicPlayer().also { it.setTracks(loadCachedMusic(context)) } }
+    DisposableEffect(Unit) { onDispose { music.release() } }
+    var appVisible by remember { mutableStateOf(true) }
+    val musicLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(musicLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> appVisible = true
+                Lifecycle.Event.ON_STOP -> appVisible = false
+                else -> Unit
+            }
+        }
+        musicLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { musicLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // Музыка играет на каталоге и паузится, пока идёт фильм или приложение свёрнуто
+    val musicShouldPlay = newYearActive && musicOn && selectedVideo == null && appVisible
+    LaunchedEffect(musicShouldPlay) { music.setActive(musicShouldPlay) }
+    fun toggleMusic() {
+        musicOn = !musicOn
+        prefs.edit().putBoolean("music_on", musicOn).apply()
+    }
+    fun syncMusic() {
+        if (!newYearActive || ghConfig.owner.isBlank() || ghConfig.repo.isBlank()) return
+        scope.launch {
+            syncMusicFromGitHub(context, ghConfig)?.let { music.setTracks(it) }
+        }
     }
     fun playRandom() {
         val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
@@ -360,6 +393,7 @@ fun CinemaApp() {
             statusMessage = "Укажите owner и repo в настройках GitHub"
             return
         }
+        syncMusic()
         scope.launch {
             isSyncing = true
             statusMessage = null
@@ -590,8 +624,8 @@ fun CinemaApp() {
                         .fillMaxSize()
                         .background(Bg)
                 ) {
-                    if (newYearActive) {
-                        NyBackgroundLayer(nyTheme, Modifier.fillMaxSize())
+                    if (nyDecor) {
+                        NyBackground(nyTheme, Modifier.fillMaxSize())
                     }
 
                     Column(
@@ -603,13 +637,9 @@ fun CinemaApp() {
                                 start = sidePadding,
                                 end = sidePadding,
                                 top = 8.dp,
-                                bottom = if (newYearActive) (if (nyTheme == NyTheme.CLASSIC) 24.dp else 40.dp) else 8.dp
+                                bottom = if (nyDecor) 40.dp else 8.dp
                             )
                     ) {
-                        if (newYearActive) {
-                            NyTopLayer(nyTheme)
-                        }
-
                         // Адаптивная шапка: на телефоне 2 аккуратных ряда, на ТВ/планшете 1 ряд
                         if (useBurger) {
                             var menuOpen by remember { mutableStateOf(false) }
@@ -640,6 +670,13 @@ fun CinemaApp() {
                                             }
                                         )
                                         DropdownMenuItem(
+                                            text = { Text("+ Музыка (загрузка)", color = TextMain) },
+                                            onClick = {
+                                                menuOpen = false
+                                                showMusicManager = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("↝ Случайно", color = TextMain) },
                                             onClick = {
                                                 menuOpen = false
@@ -649,7 +686,17 @@ fun CinemaApp() {
                                         if (newYearActive) {
                                             DropdownMenuItem(
                                                 text = { Text("${nyTheme.glyph} Тема: ${nyTheme.title}", color = Gold) },
-                                                onClick = { cycleTheme() }
+                                                onClick = {
+                                                    menuOpen = false
+                                                    showThemePicker = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("♪ Музыка: ${if (musicOn) "вкл" else "выкл"}", color = Gold) },
+                                                onClick = {
+                                                    menuOpen = false
+                                                    toggleMusic()
+                                                }
                                             )
                                         }
                                         DropdownMenuItem(
@@ -662,12 +709,8 @@ fun CinemaApp() {
                                     }
                                 }
                                 Spacer(Modifier.width(6.dp))
-                                if (newYearActive) {
-                                    if (nyTheme == NyTheme.CLASSIC) {
-                                        ChristmasTreeGraphic(modifier = Modifier.size(width = 24.dp, height = 30.dp))
-                                    } else {
-                                        Text(nyTheme.glyph, color = Gold, fontSize = 18.sp)
-                                    }
+                                if (nyDecor) {
+                                    Text(nyTheme.glyph, color = Gold, fontSize = 18.sp)
                                     Spacer(Modifier.width(4.dp))
                                 }
                                 Text("MY", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -689,12 +732,8 @@ fun CinemaApp() {
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())
                             ) {
-                                if (newYearActive) {
-                                    if (nyTheme == NyTheme.CLASSIC) {
-                                        ChristmasTreeGraphic(modifier = Modifier.size(width = 28.dp, height = 34.dp))
-                                    } else {
-                                        Text(nyTheme.glyph, color = Gold, fontSize = 20.sp, softWrap = false)
-                                    }
+                                if (nyDecor) {
+                                    Text(nyTheme.glyph, color = Gold, fontSize = 20.sp, softWrap = false)
                                 }
                                 Text("MY", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, softWrap = false)
                                 Text(" CINEMA", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, softWrap = false)
@@ -717,6 +756,12 @@ fun CinemaApp() {
                                 ) {
                                     Text("+ Добавить", softWrap = false, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
+                                if (!isTv) OutlinedButton(
+                                    onClick = { showMusicManager = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("+ Музыка", color = Gold, softWrap = false, fontSize = 13.sp)
+                                }
                                 OutlinedButton(
                                     onClick = { refreshFromGitHub() },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -736,7 +781,7 @@ fun CinemaApp() {
                                     },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (newYearActive) PineGreen else Burgundy,
+                                        containerColor = if (nyDecor) PineGreen else Burgundy,
                                         contentColor = TextMain
                                     )
                                 ) {
@@ -744,10 +789,16 @@ fun CinemaApp() {
                                 }
                                 if (newYearActive) {
                                     OutlinedButton(
-                                        onClick = { cycleTheme() },
+                                        onClick = { showThemePicker = true },
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
                                         Text("${nyTheme.glyph} Тема: ${nyTheme.title}", color = Gold, softWrap = false, fontSize = 13.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { toggleMusic() },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(if (musicOn) "♪ Музыка: вкл" else "♪ Музыка: выкл", color = Gold, softWrap = false, fontSize = 13.sp)
                                     }
                                 }
                             }
@@ -912,7 +963,7 @@ fun CinemaApp() {
                                                     posterHeight = cardPosterHeight,
                                                     posterRevision = posterRevision,
                                                     highlight = epWatched,
-                                                    newYearMode = newYearActive,
+                                                    newYearMode = nyDecor,
                                                     nyTheme = nyTheme,
                                                     showTools = !isTv,
                                                     onClick = { selectedVideo = ep },
@@ -966,7 +1017,7 @@ fun CinemaApp() {
                                                     posterRevision = posterRevision,
                                                     progress = progress,
                                                     highlight = watchedCount == eps.size && eps.isNotEmpty(),
-                                                    newYearMode = newYearActive,
+                                                    newYearMode = nyDecor,
                                                     nyTheme = nyTheme,
                                                     showTools = !isTv,
                                                     onClick = { selectedSeries = seriesName },
@@ -989,7 +1040,7 @@ fun CinemaApp() {
                                                     posterHeight = cardPosterHeight,
                                                     posterRevision = posterRevision,
                                                     highlight = filmWatched,
-                                                    newYearMode = newYearActive,
+                                                    newYearMode = nyDecor,
                                                     nyTheme = nyTheme,
                                                     showTools = !isTv,
                                                     onClick = { selectedVideo = film },
@@ -1007,14 +1058,6 @@ fun CinemaApp() {
                         }
                     }
 
-                    if (newYearActive && nyTheme == NyTheme.CLASSIC) {
-                        BottomSnowdrift(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(26.dp)
-                        )
-                    }
                 }
             }
         }
@@ -1032,6 +1075,26 @@ fun CinemaApp() {
                 onSaveUrl = { url ->
                     posterDialogTarget = null
                     applyPosterUpdate(target, newUri = null, directUrl = url)
+                }
+            )
+        }
+
+        if (showThemePicker) {
+            ThemePickerDialog(
+                current = nyTheme,
+                onSelect = { selectTheme(it) },
+                onDismiss = { showThemePicker = false }
+            )
+        }
+
+        if (showMusicManager) {
+            MusicManagerDialog(
+                cfg = ghConfig,
+                onDismiss = { showMusicManager = false },
+                onChanged = { syncMusic() },
+                onOpenSettings = {
+                    showMusicManager = false
+                    showSettingsDialog = true
                 }
             )
         }
@@ -1163,178 +1226,6 @@ private fun rotateBitmapByExif(bitmap: Bitmap, orientation: Int): Bitmap {
     }
     val matrix = Matrix().apply { postRotate(degrees) }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-}
-
-@Composable
-private fun ChristmasTreeGraphic(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-
-        drawRect(
-            color = Color(0xFF5C3A21),
-            topLeft = Offset(cx - w * 0.11f, h * 0.80f),
-            size = androidx.compose.ui.geometry.Size(w * 0.22f, h * 0.18f)
-        )
-        val tier1 = Path().apply {
-            moveTo(cx, h * 0.36f)
-            lineTo(w * 0.06f, h * 0.82f)
-            lineTo(w * 0.94f, h * 0.82f)
-            close()
-        }
-        drawPath(tier1, color = Color(0xFF174525))
-
-        val tier2 = Path().apply {
-            moveTo(cx, h * 0.22f)
-            lineTo(w * 0.14f, h * 0.62f)
-            lineTo(w * 0.86f, h * 0.62f)
-            close()
-        }
-        drawPath(tier2, color = Color(0xFF1F5C32))
-
-        val tier3 = Path().apply {
-            moveTo(cx, h * 0.10f)
-            lineTo(w * 0.23f, h * 0.42f)
-            lineTo(w * 0.77f, h * 0.42f)
-            close()
-        }
-        drawPath(tier3, color = Color(0xFF28733F))
-
-        drawCircle(color = Gold, radius = w * 0.10f, center = Offset(cx, h * 0.09f))
-        drawCircle(color = Color(0xFFFFF3B0), radius = w * 0.05f, center = Offset(cx, h * 0.09f))
-        drawCircle(color = Color(0xFFFF4D4D), radius = w * 0.06f, center = Offset(cx - w * 0.14f, h * 0.52f))
-        drawCircle(color = Gold, radius = w * 0.06f, center = Offset(cx + w * 0.16f, h * 0.68f))
-        drawCircle(color = Color(0xFF60A5FA), radius = w * 0.055f, center = Offset(cx - w * 0.22f, h * 0.74f))
-        drawCircle(color = Color(0xFFF472B6), radius = w * 0.055f, center = Offset(cx + w * 0.10f, h * 0.36f))
-    }
-}
-
-@Composable
-private fun NewYearGarlandBar() {
-    val bulbColors = listOf(
-        Color(0xFFFF4D4D),
-        Gold,
-        Color(0xFF4ADE80),
-        Color(0xFF60A5FA),
-        Color(0xFFF472B6)
-    )
-    val infiniteTransition = rememberInfiniteTransition(label = "garland")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "garlandPhase"
-    )
-
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(18.dp)
-    ) {
-        val count = 20
-        val step = size.width / count
-        for (i in 0 until count) {
-            val x = step * i + step / 2f
-            val y = if (i % 2 == 0) 6.dp.toPx() else 12.dp.toPx()
-            if (i > 0) {
-                val prevX = step * (i - 1) + step / 2f
-                val prevY = if ((i - 1) % 2 == 0) 6.dp.toPx() else 12.dp.toPx()
-                drawLine(
-                    color = Color(0xFF4E4246),
-                    start = Offset(prevX, prevY - 3.dp.toPx()),
-                    end = Offset(x, y - 3.dp.toPx()),
-                    strokeWidth = 2.dp.toPx()
-                )
-            }
-            val brightness = if (i % 2 == 0) (0.35f + 0.65f * phase) else (1f - 0.65f * phase)
-            val baseColor = bulbColors[i % bulbColors.size]
-            drawCircle(color = baseColor.copy(alpha = 0.25f * brightness), radius = 7.dp.toPx(), center = Offset(x, y))
-            drawCircle(color = baseColor.copy(alpha = brightness), radius = 3.5.dp.toPx(), center = Offset(x, y))
-        }
-    }
-}
-
-@Composable
-private fun SnowflakesBackground(modifier: Modifier = Modifier) {
-    val flakes = remember {
-        listOf(
-            Triple(0.06f, 0.14f, 10f), Triple(0.18f, 0.34f, 8f), Triple(0.28f, 0.18f, 12f),
-            Triple(0.42f, 0.28f, 9f), Triple(0.55f, 0.15f, 11f), Triple(0.68f, 0.36f, 10f),
-            Triple(0.81f, 0.20f, 13f), Triple(0.92f, 0.32f, 9f), Triple(0.11f, 0.62f, 11f),
-            Triple(0.25f, 0.76f, 9f), Triple(0.39f, 0.58f, 10f), Triple(0.52f, 0.72f, 8f),
-            Triple(0.66f, 0.60f, 12f), Triple(0.79f, 0.78f, 10f), Triple(0.90f, 0.64f, 11f)
-        )
-    }
-
-    Canvas(modifier = modifier) {
-        val flakeColor = SnowWhite.copy(alpha = 0.12f)
-        flakes.forEach { (rx, ry, radiusDp) ->
-            val cx = size.width * rx
-            val cy = size.height * ry
-            val r = radiusDp.dp.toPx()
-            for (arm in 0 until 3) {
-                val angle = Math.toRadians((arm * 60).toDouble())
-                val dx = (cos(angle) * r).toFloat()
-                val dy = (sin(angle) * r).toFloat()
-                drawLine(
-                    color = flakeColor,
-                    start = Offset(cx - dx, cy - dy),
-                    end = Offset(cx + dx, cy + dy),
-                    strokeWidth = 1.5.dp.toPx()
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BottomSnowdrift(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val backDrift = Path().apply {
-            moveTo(0f, h * 0.45f)
-            quadraticTo(w * 0.18f, h * 0.05f, w * 0.38f, h * 0.38f)
-            quadraticTo(w * 0.62f, h * 0.72f, w * 0.82f, h * 0.20f)
-            quadraticTo(w * 0.92f, h * 0.05f, w, h * 0.32f)
-            lineTo(w, h)
-            lineTo(0f, h)
-            close()
-        }
-        drawPath(backDrift, color = SnowShadow.copy(alpha = 0.75f))
-
-        val frontDrift = Path().apply {
-            moveTo(0f, h * 0.58f)
-            quadraticTo(w * 0.25f, h * 0.85f, w * 0.50f, h * 0.42f)
-            quadraticTo(w * 0.75f, h * 0.12f, w, h * 0.52f)
-            lineTo(w, h)
-            lineTo(0f, h)
-            close()
-        }
-        drawPath(frontDrift, color = SnowWhite.copy(alpha = 0.92f))
-    }
-}
-
-@Composable
-private fun CardSnowCap(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val cap = Path().apply {
-            moveTo(0f, 0f)
-            lineTo(w, 0f)
-            lineTo(w, h * 0.55f)
-            quadraticTo(w * 0.82f, h * 0.95f, w * 0.62f, h * 0.50f)
-            quadraticTo(w * 0.42f, h * 0.15f, w * 0.22f, h * 0.68f)
-            quadraticTo(w * 0.10f, h * 0.92f, 0f, h * 0.48f)
-            close()
-        }
-        drawPath(cap, color = SnowWhite.copy(alpha = 0.92f))
-    }
 }
 
 @Composable
@@ -1489,22 +1380,13 @@ private fun VideoCard(
         }
 
         if (newYearMode) {
-            if (nyTheme == NyTheme.CLASSIC) {
-                CardSnowCap(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(12.dp)
-                )
-            } else {
-                NyCardDecor(
-                    nyTheme,
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(12.dp)
-                )
-            }
+            NyCardDecor(
+                nyTheme,
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(12.dp)
+            )
         }
     }
 }
@@ -2370,21 +2252,4 @@ private fun toRutubeEmbed(input: String): String? {
         ?: return null
     val key = Regex("""[?&]p=([^&]+)""").find(clean)?.groupValues?.get(1)
     return "https://rutube.ru/play/embed/$id" + (key?.let { "?p=$it" } ?: "")
-}
-
-
-// Классическая тема рисуется здесь (её функции приватные), остальные живут в NewYearThemes.kt
-@Composable
-private fun NyBackgroundLayer(theme: NyTheme, modifier: Modifier = Modifier) {
-    if (theme == NyTheme.CLASSIC) SnowflakesBackground(modifier) else NyBackground(theme, modifier)
-}
-
-@Composable
-private fun NyTopLayer(theme: NyTheme) {
-    if (theme == NyTheme.CLASSIC) {
-        NewYearGarlandBar()
-        Spacer(Modifier.height(4.dp))
-    } else {
-        NyTopBar(theme)
-    }
 }
