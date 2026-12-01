@@ -1,9 +1,13 @@
 package com.mycinema
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
@@ -21,6 +25,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -37,6 +42,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -55,11 +61,17 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,6 +89,7 @@ import kotlin.math.sin
 
 private val Bg = Color(0xFF10090C)
 private val Panel = Color(0xFF211116)
+private val PanelElevated = Color(0xFF2B171E)
 private val Burgundy = Color(0xFF741D32)
 private val Gold = Color(0xFFE0AE68)
 private val PineGreen = Color(0xFF1E4D2B)
@@ -224,15 +237,34 @@ data class GitHubConfig(
 }
 
 private sealed class PosterTarget {
-    data class SingleItem(val item: VideoItem) : PosterTarget()
-    data class Series(val seriesName: String, val episodeIds: Set<String>, val posterKeyId: String) : PosterTarget()
+    abstract val label: String
+    abstract val currentUrl: String
+
+    data class SingleItem(val item: VideoItem) : PosterTarget() {
+        override val label: String get() = item.title
+        override val currentUrl: String get() = item.posterUrl
+    }
+
+    data class Series(
+        val seriesName: String,
+        val episodeIds: Set<String>,
+        val posterKeyId: String,
+        override val currentUrl: String
+    ) : PosterTarget() {
+        override val label: String get() = seriesName
+    }
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         window.statusBarColor = android.graphics.Color.rgb(16, 9, 12)
         window.navigationBarColor = android.graphics.Color.rgb(16, 9, 12)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         setContent { CinemaApp() }
     }
 }
@@ -250,6 +282,7 @@ fun CinemaApp() {
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("mycinema", 0) }
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isPhone = screenWidthDp < 600
     val isCompactHeader = screenWidthDp < 840
 
     var ghConfig by remember {
@@ -268,7 +301,9 @@ fun CinemaApp() {
         mutableStateOf(loadInitialCatalog(context, prefs.getString("cached_catalog", null)))
     }
     var posterRevision by remember { mutableIntStateOf(0) }
-    var posterTarget by remember { mutableStateOf<PosterTarget?>(null) }
+    var posterDialogTarget by remember { mutableStateOf<PosterTarget?>(null) }
+    var activeFilePickerTarget by remember { mutableStateOf<PosterTarget?>(null) }
+    var editingItem by remember { mutableStateOf<VideoItem?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
 
@@ -287,6 +322,11 @@ fun CinemaApp() {
     val categories = remember(newYearActive) {
         if (newYearActive) listOf("Главная", "С Новым Годом!") + baseCategories.drop(1)
         else baseCategories
+    }
+
+    fun toggleWatched(id: String) {
+        watched = if (id in watched) watched - id else watched + id
+        prefs.edit().putStringSet("watched", watched).apply()
     }
 
     fun refreshFromGitHub() {
@@ -319,53 +359,41 @@ fun CinemaApp() {
         }
     }
 
-    val existingPosterPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        val target = posterTarget
-        posterTarget = null
-        if (uri == null || target == null) return@rememberLauncherForActivityResult
-
+    fun applyPosterUpdate(target: PosterTarget, newUri: Uri?, directUrl: String?) {
         if (!ghConfig.isValid) {
             statusMessage = "Сначала заполните токен и настройки GitHub"
-            return@rememberLauncherForActivityResult
+            return
         }
-
         scope.launch {
             isSyncing = true
-            statusMessage = "Загрузка постера в GitHub..."
+            statusMessage = "Обновление постера в GitHub..."
             try {
-                val (updatedList, label) = withContext(Dispatchers.IO) {
-                    val jpegBytes = compressPosterUri(context, uri)
-                    when (target) {
-                        is PosterTarget.SingleItem -> {
-                            val posterPath = "posters/${target.item.id}.jpg"
+                val updatedList = withContext(Dispatchers.IO) {
+                    val finalUrl = when {
+                        newUri != null -> {
+                            val jpegBytes = compressPosterUri(context, newUri)
+                            val posterPath = when (target) {
+                                is PosterTarget.SingleItem -> "posters/${target.item.id}.jpg"
+                                is PosterTarget.Series -> "posters/series_${target.posterKeyId}.jpg"
+                            }
                             uploadBinaryFileToGitHub(
                                 cfg = ghConfig,
                                 filePath = posterPath,
                                 bytes = jpegBytes,
-                                commitMessage = "Update poster for ${target.item.title}"
+                                commitMessage = "Update poster for ${target.label}"
                             )
-                            val newUrl = ghConfig.rawUrlFor(posterPath)
-                            val nextList = updateCatalogInGitHub(ghConfig, catalog) { items ->
-                                items.map { if (it.id == target.item.id) it.copy(posterUrl = newUrl) else it }
-                            }
-                            nextList to target.item.title
+                            ghConfig.rawUrlFor(posterPath)
                         }
+                        directUrl != null -> directUrl.trim()
+                        else -> return@withContext catalog
+                    }
 
-                        is PosterTarget.Series -> {
-                            val posterPath = "posters/series_${target.posterKeyId}.jpg"
-                            uploadBinaryFileToGitHub(
-                                cfg = ghConfig,
-                                filePath = posterPath,
-                                bytes = jpegBytes,
-                                commitMessage = "Update poster for series ${target.seriesName}"
-                            )
-                            val newUrl = ghConfig.rawUrlFor(posterPath)
-                            val nextList = updateCatalogInGitHub(ghConfig, catalog) { items ->
-                                items.map { if (it.id in target.episodeIds) it.copy(posterUrl = newUrl) else it }
-                            }
-                            nextList to target.seriesName
+                    updateCatalogInGitHub(ghConfig, catalog) { items ->
+                        when (target) {
+                            is PosterTarget.SingleItem ->
+                                items.map { if (it.id == target.item.id) it.copy(posterUrl = finalUrl) else it }
+                            is PosterTarget.Series ->
+                                items.map { if (it.id in target.episodeIds) it.copy(posterUrl = finalUrl) else it }
                         }
                     }
                 }
@@ -376,12 +404,22 @@ fun CinemaApp() {
                 }
                 val serialized = JSONArray(updatedList.map { it.toJson() }).toString()
                 prefs.edit().putString("cached_catalog", serialized).apply()
-                statusMessage = "Постер обновлён: $label"
+                statusMessage = "Постер обновлён: ${target.label}"
             } catch (e: Exception) {
                 statusMessage = "Ошибка обновления постера: ${e.localizedMessage ?: "ошибка"}"
             } finally {
                 isSyncing = false
             }
+        }
+    }
+
+    val existingPosterPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        val target = activeFilePickerTarget
+        activeFilePickerTarget = null
+        if (uri != null && target != null) {
+            applyPosterUpdate(target, newUri = uri, directUrl = null)
         }
     }
 
@@ -391,11 +429,12 @@ fun CinemaApp() {
         }
     }
 
-    BackHandler(enabled = selectedVideo != null || selectedSeries != null || showAddScreen) {
+    BackHandler(enabled = selectedVideo != null || selectedSeries != null || showAddScreen || editingItem != null) {
         when {
             selectedVideo != null -> selectedVideo = null
-            selectedSeries != null -> selectedSeries = null
+            editingItem != null -> editingItem = null
             showAddScreen -> showAddScreen = false
+            selectedSeries != null -> selectedSeries = null
         }
     }
 
@@ -411,51 +450,104 @@ fun CinemaApp() {
     ) {
         when {
             selectedVideo != null -> {
-                PlayerScreen(
-                    item = selectedVideo!!,
-                    onBack = { selectedVideo = null },
-                    onWatched = {
-                        watched = watched + selectedVideo!!.id
-                        prefs.edit().putStringSet("watched", watched).apply()
+                val currentVideo = selectedVideo!!
+                val nextEpisode = remember(currentVideo, catalog) {
+                    if (currentVideo.type != "episode") null
+                    else {
+                        val allEps = catalog
+                            .filter { it.type == "episode" && it.seriesTitle == currentVideo.seriesTitle }
+                            .sortedWith(compareBy({ it.season }, { it.episode }))
+                        val idx = allEps.indexOfFirst { it.id == currentVideo.id }
+                        if (idx >= 0 && idx + 1 < allEps.size) allEps[idx + 1] else null
                     }
+                }
+                PlayerScreen(
+                    item = currentVideo,
+                    isWatched = currentVideo.id in watched,
+                    nextEpisode = nextEpisode,
+                    onNextEpisode = { next ->
+                        if (currentVideo.id !in watched) toggleWatched(currentVideo.id)
+                        selectedVideo = next
+                    },
+                    onBack = { selectedVideo = null },
+                    onToggleWatched = { toggleWatched(currentVideo.id) }
                 )
             }
 
-            showAddScreen -> {
-                AddVideoScreen(
+            showAddScreen || editingItem != null -> {
+                val itemToEdit = editingItem
+                VideoFormScreen(
+                    initialItem = itemToEdit,
                     existingCategories = (baseCategories.drop(1) + catalog.flatMap { it.categories }).distinct(),
                     existingSeries = catalog.filter { it.type == "episode" }.map { it.seriesTitle }.distinct(),
                     ghConfig = ghConfig,
                     isSaving = isSyncing,
                     onOpenSettings = { showSettingsDialog = true },
-                    onBack = { showAddScreen = false },
-                    onSaved = { newItem, posterUri ->
+                    onBack = {
+                        showAddScreen = false
+                        editingItem = null
+                    },
+                    onDelete = if (itemToEdit != null) {
+                        {
+                            scope.launch {
+                                isSyncing = true
+                                try {
+                                    val updatedList = withContext(Dispatchers.IO) {
+                                        updateCatalogInGitHub(ghConfig, catalog) { items ->
+                                            items.filterNot { it.id == itemToEdit.id }
+                                        }
+                                    }
+                                    catalog = updatedList
+                                    val serialized = JSONArray(updatedList.map { it.toJson() }).toString()
+                                    prefs.edit().putString("cached_catalog", serialized).apply()
+                                    statusMessage = "Удалено: ${itemToEdit.title}"
+                                    editingItem = null
+                                } catch (e: Exception) {
+                                    statusMessage = "Ошибка удаления: ${e.localizedMessage}"
+                                } finally {
+                                    isSyncing = false
+                                }
+                            }
+                        }
+                    } else null,
+                    onSaved = { savedItem, posterUri ->
                         scope.launch {
                             isSyncing = true
                             try {
                                 val updatedList = withContext(Dispatchers.IO) {
                                     val finalPosterUrl = if (posterUri != null) {
                                         val jpegBytes = compressPosterUri(context, posterUri)
-                                        val posterPath = "posters/${newItem.id}.jpg"
+                                        val posterPath = "posters/${savedItem.id}.jpg"
                                         uploadBinaryFileToGitHub(
                                             cfg = ghConfig,
                                             filePath = posterPath,
                                             bytes = jpegBytes,
-                                            commitMessage = "Add poster for ${newItem.title}"
+                                            commitMessage = "Upload poster for ${savedItem.title}"
                                         )
                                         ghConfig.rawUrlFor(posterPath)
                                     } else {
-                                        newItem.posterUrl
+                                        savedItem.posterUrl
                                     }
-                                    val itemWithPoster = newItem.copy(posterUrl = finalPosterUrl)
-                                    updateCatalogInGitHub(ghConfig, catalog) { items -> items + itemWithPoster }
+                                    val itemWithPoster = savedItem.copy(posterUrl = finalPosterUrl)
+                                    updateCatalogInGitHub(ghConfig, catalog) { items ->
+                                        if (itemToEdit != null) {
+                                            items.map { if (it.id == itemToEdit.id) itemWithPoster else it }
+                                        } else {
+                                            items + itemWithPoster
+                                        }
+                                    }
                                 }
                                 catalog = updatedList
                                 posterRevision++
                                 val serialized = JSONArray(updatedList.map { it.toJson() }).toString()
                                 prefs.edit().putString("cached_catalog", serialized).apply()
-                                statusMessage = "Добавлено в GitHub: ${newItem.title}"
+                                statusMessage = if (itemToEdit != null) {
+                                    "Обновлено: ${savedItem.title}"
+                                } else {
+                                    "Добавлено в GitHub: ${savedItem.title}"
+                                }
                                 showAddScreen = false
+                                editingItem = null
                             } catch (e: Exception) {
                                 statusMessage = "Ошибка сохранения в GitHub: ${e.localizedMessage}"
                             } finally {
@@ -467,6 +559,7 @@ fun CinemaApp() {
             }
 
             else -> {
+                val sidePadding = if (isPhone) 12.dp else 20.dp
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -479,11 +572,13 @@ fun CinemaApp() {
                     Column(
                         Modifier
                             .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
                             .padding(
-                                start = 20.dp,
-                                end = 20.dp,
-                                top = 10.dp,
-                                bottom = if (newYearActive) 28.dp else 12.dp
+                                start = sidePadding,
+                                end = sidePadding,
+                                top = 8.dp,
+                                bottom = if (newYearActive) 24.dp else 8.dp
                             )
                     ) {
                         if (newYearActive) {
@@ -491,66 +586,120 @@ fun CinemaApp() {
                             Spacer(Modifier.height(4.dp))
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            if (newYearActive) {
-                                ChristmasTreeGraphic(
-                                    modifier = Modifier.size(width = 28.dp, height = 34.dp)
-                                )
+                        // Адаптивная шапка: на телефоне 2 аккуратных ряда, на ТВ/планшете 1 ряд
+                        if (isPhone) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (newYearActive) {
+                                    ChristmasTreeGraphic(modifier = Modifier.size(width = 24.dp, height = 30.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text("MY", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(" CINEMA", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                                Spacer(Modifier.weight(1f))
+                                OutlinedButton(
+                                    onClick = { refreshFromGitHub() },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Text(if (isSyncing) "..." else "↻", color = Gold, fontSize = 14.sp)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                OutlinedButton(
+                                    onClick = { showSettingsDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Text("GitHub", color = TextMain, fontSize = 12.sp)
+                                }
                             }
-                            Text("MY", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, softWrap = false)
-                            Text(" CINEMA", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, softWrap = false)
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Button(
+                                    onClick = { showAddScreen = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Burgundy, contentColor = TextMain),
+                                    modifier = Modifier.weight(1f).height(38.dp)
+                                ) {
+                                    Text("+ Добавить", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Button(
+                                    onClick = {
+                                        val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
+                                        if (pool.isNotEmpty()) selectedVideo = pool.random()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (newYearActive) PineGreen else Burgundy,
+                                        contentColor = TextMain
+                                    ),
+                                    modifier = Modifier.weight(1f).height(38.dp)
+                                ) {
+                                    Text("↝ Случайно", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                if (newYearActive) {
+                                    ChristmasTreeGraphic(modifier = Modifier.size(width = 28.dp, height = 34.dp))
+                                }
+                                Text("MY", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, softWrap = false)
+                                Text(" CINEMA", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, softWrap = false)
 
-                            if (!isCompactHeader) {
-                                Spacer(Modifier.width(8.dp))
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    singleLine = true,
-                                    placeholder = { Text("Поиск...", color = Muted, fontSize = 13.sp) },
-                                    modifier = Modifier.width(200.dp)
-                                )
-                            }
+                                if (!isCompactHeader) {
+                                    Spacer(Modifier.width(8.dp))
+                                    OutlinedTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        placeholder = { Text("Поиск...", color = Muted, fontSize = 13.sp) },
+                                        modifier = Modifier.width(210.dp)
+                                    )
+                                }
 
-                            Button(
-                                onClick = { showAddScreen = true },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Burgundy,
-                                    contentColor = TextMain
-                                )
-                            ) {
-                                Text("+ Добавить", softWrap = false, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            OutlinedButton(
-                                onClick = { refreshFromGitHub() },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(if (isSyncing) "..." else "↻", color = Gold, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = { showSettingsDialog = true },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("GitHub", color = TextMain, softWrap = false, fontSize = 13.sp)
-                            }
-                            Button(
-                                onClick = {
-                                    val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
-                                    if (pool.isNotEmpty()) selectedVideo = pool.random()
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (newYearActive) PineGreen else Burgundy,
-                                    contentColor = TextMain
-                                )
-                            ) {
-                                Text("↝ Случайно", color = TextMain, softWrap = false, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Button(
+                                    onClick = { showAddScreen = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Burgundy, contentColor = TextMain)
+                                ) {
+                                    Text("+ Добавить", softWrap = false, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                OutlinedButton(
+                                    onClick = { refreshFromGitHub() },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(if (isSyncing) "..." else "↻", color = Gold, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { showSettingsDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("GitHub", color = TextMain, softWrap = false, fontSize = 13.sp)
+                                }
+                                Button(
+                                    onClick = {
+                                        val pool = catalog.filter { it.rutubeUrl.isNotBlank() }
+                                        if (pool.isNotEmpty()) selectedVideo = pool.random()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (newYearActive) PineGreen else Burgundy,
+                                        contentColor = TextMain
+                                    )
+                                ) {
+                                    Text("↝ Случайно", color = TextMain, softWrap = false, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
 
@@ -561,6 +710,18 @@ fun CinemaApp() {
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
                                 placeholder = { Text("Поиск по фильмам, сериалам и категориям...", color = Muted, fontSize = 13.sp) },
+                                trailingIcon = if (searchQuery.isNotEmpty()) {
+                                    {
+                                        Text(
+                                            "✕",
+                                            color = Muted,
+                                            modifier = Modifier
+                                                .clickable { searchQuery = "" }
+                                                .padding(8.dp)
+                                        )
+                                    }
+                                } else null,
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -615,6 +776,10 @@ fun CinemaApp() {
                             catOk && searchOk
                         }
 
+                        val gridColumns = if (isPhone) GridCells.Fixed(2) else GridCells.Adaptive(185.dp)
+                        val gridSpacing = if (isPhone) 10.dp else 12.dp
+                        val cardPosterHeight = if (isPhone) 170.dp else 148.dp
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -624,35 +789,88 @@ fun CinemaApp() {
                                 val episodes = filtered
                                     .filter { it.type == "episode" && it.seriesTitle == selectedSeries }
                                     .sortedWith(compareBy({ it.season }, { it.episode }))
+                                val watchedCount = episodes.count { it.id in watched }
+                                val episodesBySeason = episodes.groupBy { it.season }.toSortedMap()
 
                                 Column(Modifier.fillMaxSize()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Button(onClick = { selectedSeries = null }) { Text("← К каталогу") }
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(selectedSeries!!, color = Gold, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Button(
+                                            onClick = { selectedSeries = null },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) { Text("← Каталог", fontSize = 13.sp) }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                selectedSeries!!,
+                                                color = Gold,
+                                                fontSize = if (isPhone) 17.sp else 19.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "Просмотрено: $watchedCount из ${episodes.size}",
+                                                color = Muted,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                    if (episodes.isNotEmpty()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        LinearProgressIndicator(
+                                            progress = { watchedCount.toFloat() / episodes.size.toFloat() },
+                                            color = Gold,
+                                            trackColor = Panel,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                        )
                                     }
                                     Spacer(Modifier.height(8.dp))
+
                                     LazyVerticalGrid(
-                                        columns = GridCells.Adaptive(185.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        columns = gridColumns,
+                                        horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                                        verticalArrangement = Arrangement.spacedBy(gridSpacing),
                                         modifier = Modifier.fillMaxSize()
                                     ) {
-                                        items(episodes, key = { it.id }) { ep ->
-                                            VideoCard(
-                                                title = ep.title.ifBlank { "Серия ${ep.episode}" },
-                                                subtitle = "Сезон ${ep.season} · Серия ${ep.episode}" +
-                                                    if (ep.id in watched) "  ✓" else "",
-                                                posterUrl = ep.posterUrl,
-                                                posterRevision = posterRevision,
-                                                highlight = ep.id in watched,
-                                                newYearMode = newYearActive,
-                                                onClick = { selectedVideo = ep },
-                                                onChangePoster = {
-                                                    posterTarget = PosterTarget.SingleItem(ep)
-                                                    existingPosterPicker.launch("image/*")
+                                        episodesBySeason.forEach { (seasonNum, seasonEpisodes) ->
+                                            if (episodesBySeason.size > 1 || seasonNum > 0) {
+                                                item(
+                                                    key = "season_header_$seasonNum",
+                                                    span = { GridItemSpan(maxLineSpan) }
+                                                ) {
+                                                    Text(
+                                                        text = if (seasonNum > 0) "Сезон $seasonNum" else "Серии",
+                                                        color = Gold,
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                                    )
                                                 }
-                                            )
+                                            }
+                                            items(seasonEpisodes, key = { it.id }) { ep ->
+                                                val epWatched = ep.id in watched
+                                                VideoCard(
+                                                    title = ep.title.ifBlank { "Серия ${ep.episode}" },
+                                                    subtitle = "С${ep.season} · Серия ${ep.episode}" + if (epWatched) "  ✓" else "",
+                                                    posterUrl = ep.posterUrl,
+                                                    posterHeight = cardPosterHeight,
+                                                    posterRevision = posterRevision,
+                                                    highlight = epWatched,
+                                                    newYearMode = newYearActive,
+                                                    onClick = { selectedVideo = ep },
+                                                    onToggleWatched = { toggleWatched(ep.id) },
+                                                    onEdit = { editingItem = ep },
+                                                    onChangePoster = {
+                                                        posterDialogTarget = PosterTarget.SingleItem(ep)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -665,7 +883,7 @@ fun CinemaApp() {
                                     Text(
                                         text = if (selectedCategory == "С Новым Годом!") "❄ С Новым Годом!" else selectedCategory,
                                         color = if (selectedCategory == "С Новым Годом!") Gold else TextMain,
-                                        fontSize = 19.sp,
+                                        fontSize = if (isPhone) 17.sp else 19.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Spacer(Modifier.height(8.dp))
@@ -676,9 +894,9 @@ fun CinemaApp() {
                                         }
                                     } else {
                                         LazyVerticalGrid(
-                                            columns = GridCells.Adaptive(185.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            columns = gridColumns,
+                                            horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                                            verticalArrangement = Arrangement.spacedBy(gridSpacing),
                                             modifier = Modifier.fillMaxSize()
                                         ) {
                                             items(seriesGroups.keys.toList(), key = { "series_$it" }) { seriesName ->
@@ -687,37 +905,42 @@ fun CinemaApp() {
                                                 val seriesPoster = eps.firstOrNull { it.posterUrl.isNotBlank() }?.posterUrl.orEmpty()
                                                 val keyId = eps.firstOrNull()?.id?.replace(Regex("[^a-zA-Z0-9_-]"), "_")
                                                     ?: seriesName.hashCode().toString()
+                                                val progress = if (eps.isNotEmpty()) watchedCount.toFloat() / eps.size else 0f
                                                 VideoCard(
                                                     title = seriesName,
                                                     subtitle = "Сериал · ${eps.size} сер. (✓ $watchedCount)",
                                                     posterUrl = seriesPoster,
+                                                    posterHeight = cardPosterHeight,
                                                     posterRevision = posterRevision,
+                                                    progress = progress,
                                                     highlight = watchedCount == eps.size && eps.isNotEmpty(),
                                                     newYearMode = newYearActive,
                                                     onClick = { selectedSeries = seriesName },
                                                     onChangePoster = {
-                                                        posterTarget = PosterTarget.Series(
+                                                        posterDialogTarget = PosterTarget.Series(
                                                             seriesName = seriesName,
                                                             episodeIds = eps.map { it.id }.toSet(),
-                                                            posterKeyId = keyId
+                                                            posterKeyId = keyId,
+                                                            currentUrl = seriesPoster
                                                         )
-                                                        existingPosterPicker.launch("image/*")
                                                     }
                                                 )
                                             }
                                             items(films, key = { it.id }) { film ->
+                                                val filmWatched = film.id in watched
                                                 VideoCard(
                                                     title = film.title,
-                                                    subtitle = film.categories.joinToString(", ") +
-                                                        if (film.id in watched) "  ✓" else "",
+                                                    subtitle = film.categories.joinToString(", ") + if (filmWatched) "  ✓" else "",
                                                     posterUrl = film.posterUrl,
+                                                    posterHeight = cardPosterHeight,
                                                     posterRevision = posterRevision,
-                                                    highlight = film.id in watched,
+                                                    highlight = filmWatched,
                                                     newYearMode = newYearActive,
                                                     onClick = { selectedVideo = film },
+                                                    onToggleWatched = { toggleWatched(film.id) },
+                                                    onEdit = { editingItem = film },
                                                     onChangePoster = {
-                                                        posterTarget = PosterTarget.SingleItem(film)
-                                                        existingPosterPicker.launch("image/*")
+                                                        posterDialogTarget = PosterTarget.SingleItem(film)
                                                     }
                                                 )
                                             }
@@ -740,6 +963,23 @@ fun CinemaApp() {
             }
         }
 
+        // Диалог смены постера: файл с телефона ИЛИ прямая ссылка
+        posterDialogTarget?.let { target ->
+            PosterChangeDialog(
+                target = target,
+                onDismiss = { posterDialogTarget = null },
+                onPickFromDevice = {
+                    activeFilePickerTarget = target
+                    posterDialogTarget = null
+                    existingPosterPicker.launch("image/*")
+                },
+                onSaveUrl = { url ->
+                    posterDialogTarget = null
+                    applyPosterUpdate(target, newUri = null, directUrl = url)
+                }
+            )
+        }
+
         if (showSettingsDialog) {
             GitHubSettingsDialog(
                 initial = ghConfig,
@@ -758,6 +998,57 @@ fun CinemaApp() {
             )
         }
     }
+}
+
+@Composable
+private fun PosterChangeDialog(
+    target: PosterTarget,
+    onDismiss: () -> Unit,
+    onPickFromDevice: () -> Unit,
+    onSaveUrl: (String) -> Unit
+) {
+    var urlInput by remember { mutableStateOf(target.currentUrl) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                "Постер: ${target.label}",
+                color = Gold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = onPickFromDevice,
+                    colors = ButtonDefaults.buttonColors(containerColor = Burgundy, contentColor = Gold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Выбрать картинку с устройства", color = Gold, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("Или прямая ссылка на изображение") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSaveUrl(urlInput) },
+                enabled = urlInput.isNotBlank()
+            ) {
+                Text("Сохранить ссылку")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        }
+    )
 }
 
 @Composable
@@ -785,25 +1076,48 @@ private fun rememberRemoteImage(url: String, revision: Int = 0): ImageBitmap? {
     return bitmap
 }
 
-private fun compressPosterUri(context: android.content.Context, uri: Uri): ByteArray {
-    val original = context.contentResolver.openInputStream(uri)?.use { input ->
+private fun compressPosterUri(context: Context, uri: Uri): ByteArray {
+    val orientation = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            ExifInterface(input).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        } ?: ExifInterface.ORIENTATION_NORMAL
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    val decoded = context.contentResolver.openInputStream(uri)?.use { input ->
         BitmapFactory.decodeStream(input)
     } ?: throw IllegalStateException("Не удалось прочитать выбранное изображение")
 
+    val rotated = rotateBitmapByExif(decoded, orientation)
+    if (rotated != decoded) decoded.recycle()
+
     val maxWidth = 640
-    val scaled = if (original.width > maxWidth) {
-        val ratio = maxWidth.toFloat() / original.width.toFloat()
-        val newH = max(1, (original.height * ratio).toInt())
-        Bitmap.createScaledBitmap(original, maxWidth, newH, true)
+    val scaled = if (rotated.width > maxWidth) {
+        val ratio = maxWidth.toFloat() / rotated.width.toFloat()
+        val newH = max(1, (rotated.height * ratio).toInt())
+        Bitmap.createScaledBitmap(rotated, maxWidth, newH, true)
     } else {
-        original
+        rotated
     }
 
     val out = ByteArrayOutputStream()
     scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-    if (scaled != original) scaled.recycle()
-    original.recycle()
+    if (scaled != rotated) scaled.recycle()
+    rotated.recycle()
     return out.toByteArray()
+}
+
+private fun rotateBitmapByExif(bitmap: Bitmap, orientation: Int): Bitmap {
+    val degrees = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> return bitmap
+    }
+    val matrix = Matrix().apply { postRotate(degrees) }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
 @Composable
@@ -874,16 +1188,16 @@ private fun NewYearGarlandBar() {
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(20.dp)
+            .height(18.dp)
     ) {
         val count = 20
         val step = size.width / count
         for (i in 0 until count) {
             val x = step * i + step / 2f
-            val y = if (i % 2 == 0) 7.dp.toPx() else 13.dp.toPx()
+            val y = if (i % 2 == 0) 6.dp.toPx() else 12.dp.toPx()
             if (i > 0) {
                 val prevX = step * (i - 1) + step / 2f
-                val prevY = if ((i - 1) % 2 == 0) 7.dp.toPx() else 13.dp.toPx()
+                val prevY = if ((i - 1) % 2 == 0) 6.dp.toPx() else 12.dp.toPx()
                 drawLine(
                     color = Color(0xFF4E4246),
                     start = Offset(prevX, prevY - 3.dp.toPx()),
@@ -893,8 +1207,8 @@ private fun NewYearGarlandBar() {
             }
             val brightness = if (i % 2 == 0) (0.35f + 0.65f * phase) else (1f - 0.65f * phase)
             val baseColor = bulbColors[i % bulbColors.size]
-            drawCircle(color = baseColor.copy(alpha = 0.25f * brightness), radius = 8.dp.toPx(), center = Offset(x, y))
-            drawCircle(color = baseColor.copy(alpha = brightness), radius = 4.dp.toPx(), center = Offset(x, y))
+            drawCircle(color = baseColor.copy(alpha = 0.25f * brightness), radius = 7.dp.toPx(), center = Offset(x, y))
+            drawCircle(color = baseColor.copy(alpha = brightness), radius = 3.5.dp.toPx(), center = Offset(x, y))
         }
     }
 }
@@ -983,33 +1297,37 @@ private fun VideoCard(
     title: String,
     subtitle: String,
     posterUrl: String,
+    posterHeight: androidx.compose.ui.unit.Dp = 148.dp,
     posterRevision: Int = 0,
+    progress: Float? = null,
     highlight: Boolean,
     newYearMode: Boolean,
     onClick: () -> Unit,
+    onToggleWatched: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
     onChangePoster: (() -> Unit)? = null
 ) {
     val posterBitmap = rememberRemoteImage(posterUrl, posterRevision)
 
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(Panel)
             .border(
                 width = 1.dp,
-                color = if (highlight) Gold.copy(alpha = 0.6f) else Color.Transparent,
-                shape = RoundedCornerShape(8.dp)
+                color = if (highlight) Gold.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f),
+                shape = RoundedCornerShape(10.dp)
             )
             .clickable(onClick = onClick)
             .focusable()
     ) {
-        Column(Modifier.padding(12.dp)) {
+        Column(Modifier.padding(10.dp)) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(148.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Bg.copy(alpha = 0.75f)),
+                    .height(posterHeight)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Bg.copy(alpha = 0.8f)),
                 contentAlignment = Alignment.Center
             ) {
                 if (posterBitmap != null) {
@@ -1023,26 +1341,94 @@ private fun VideoCard(
                     Text("▶", color = Gold, fontSize = 34.sp)
                 }
 
-                if (onChangePoster != null) {
+                // Кнопка отметки просмотра в левом верхнем углу (для фильмов и серий)
+                if (onToggleWatched != null) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
+                            .align(Alignment.TopStart)
                             .padding(6.dp)
                             .size(28.dp)
                             .clip(CircleShape)
-                            .background(Bg.copy(alpha = 0.88f))
-                            .border(1.dp, Gold.copy(alpha = 0.7f), CircleShape)
-                            .clickable(onClick = onChangePoster),
+                            .background(if (highlight) PineGreen else Bg.copy(alpha = 0.85f))
+                            .border(1.dp, if (highlight) Gold else Muted.copy(alpha = 0.5f), CircleShape)
+                            .clickable(onClick = onToggleWatched),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("🖼", fontSize = 13.sp)
+                        Text(
+                            text = if (highlight) "✓" else "○",
+                            color = if (highlight) Gold else Muted,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // Кнопки редактирования и смены постера в правом верхнем углу
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                ) {
+                    if (onEdit != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Bg.copy(alpha = 0.88f))
+                                .border(1.dp, Gold.copy(alpha = 0.7f), CircleShape)
+                                .clickable(onClick = onEdit),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("✎", color = Gold, fontSize = 13.sp)
+                        }
+                    }
+                    if (onChangePoster != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Bg.copy(alpha = 0.88f))
+                                .border(1.dp, Gold.copy(alpha = 0.7f), CircleShape)
+                                .clickable(onClick = onChangePoster),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🖼", fontSize = 12.sp)
+                        }
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(title, color = TextMain, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(3.dp))
-            Text(subtitle, color = if (highlight) Gold else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+            if (progress != null && progress > 0f) {
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    color = Gold,
+                    trackColor = Bg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            }
+
+            Spacer(Modifier.height(7.dp))
+            Text(
+                title,
+                color = TextMain,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                subtitle,
+                color = if (highlight) Gold else Muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         if (newYearMode) {
@@ -1050,35 +1436,39 @@ private fun VideoCard(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(13.dp)
+                    .height(12.dp)
             )
         }
     }
 }
 
 @Composable
-private fun AddVideoScreen(
+private fun VideoFormScreen(
+    initialItem: VideoItem? = null,
     existingCategories: List<String>,
     existingSeries: List<String>,
     ghConfig: GitHubConfig,
     isSaving: Boolean,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     onSaved: (VideoItem, Uri?) -> Unit
 ) {
     val context = LocalContext.current
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var rutubeUrl by remember { mutableStateOf("") }
-    var posterUrl by remember { mutableStateOf("") }
+    val isEdit = initialItem != null
+    var title by remember { mutableStateOf(initialItem?.title ?: "") }
+    var description by remember { mutableStateOf(initialItem?.description ?: "") }
+    var rutubeUrl by remember { mutableStateOf(initialItem?.rutubeUrl ?: "") }
+    var posterUrl by remember { mutableStateOf(initialItem?.posterUrl ?: "") }
     var pickedPosterUri by remember { mutableStateOf<Uri?>(null) }
-    var type by remember { mutableStateOf("film") }
-    var seriesTitle by remember { mutableStateOf(existingSeries.firstOrNull() ?: "") }
-    var seasonText by remember { mutableStateOf("1") }
-    var episodeText by remember { mutableStateOf("1") }
+    var type by remember { mutableStateOf(initialItem?.type ?: "film") }
+    var seriesTitle by remember { mutableStateOf(initialItem?.seriesTitle ?: existingSeries.firstOrNull() ?: "") }
+    var seasonText by remember { mutableStateOf(if ((initialItem?.season ?: 0) > 0) initialItem!!.season.toString() else "1") }
+    var episodeText by remember { mutableStateOf(if ((initialItem?.episode ?: 0) > 0) initialItem!!.episode.toString() else "1") }
     var customCategory by remember { mutableStateOf("") }
-    var selectedCats by remember { mutableStateOf(setOf("Фильмы")) }
+    var selectedCats by remember { mutableStateOf(initialItem?.categories?.toSet() ?: setOf("Фильмы")) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -1106,14 +1496,30 @@ private fun AddVideoScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Bg)
-            .padding(20.dp),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = onBack, enabled = !isSaving) { Text("← Назад") }
                 Spacer(Modifier.width(12.dp))
-                Text("Добавить видео в GitHub", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (isEdit) "Редактировать" else "Добавить в каталог",
+                    color = Gold,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onDelete != null) {
+                    OutlinedButton(
+                        onClick = { showDeleteConfirm = true },
+                        enabled = !isSaving
+                    ) {
+                        Text("Удалить", color = Color(0xFFFF6B6B), fontSize = 12.sp)
+                    }
+                }
             }
         }
 
@@ -1122,6 +1528,7 @@ private fun AddVideoScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
                         .background(Panel)
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1191,7 +1598,7 @@ private fun AddVideoScreen(
             OutlinedTextField(
                 value = rutubeUrl,
                 onValueChange = { rutubeUrl = it },
-                label = { Text("Ссылка RUTUBE *") },
+                label = { Text("Ссылка на видео (RUTUBE) *") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1313,7 +1720,7 @@ private fun AddVideoScreen(
                             val cats = if (selectedCats.isEmpty()) listOf("Фильмы") else selectedCats.toList()
                             onSaved(
                                 VideoItem(
-                                    id = "${type}-${System.currentTimeMillis()}",
+                                    id = initialItem?.id ?: "${type}-${System.currentTimeMillis()}",
                                     title = finalTitle,
                                     categories = cats,
                                     type = type,
@@ -1334,12 +1741,32 @@ private fun AddVideoScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    if (isSaving) "Загрузка в GitHub..." else "Сохранить в GitHub",
+                    if (isSaving) "Сохранение в GitHub..." else "Сохранить в GitHub",
                     color = Gold,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
+    }
+
+    if (showDeleteConfirm && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Удалить из каталога?", color = Gold) },
+            text = { Text("«${initialItem?.title}» будет удалён из catalog.json в GitHub.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B1E1E))
+                ) { Text("Удалить", color = SnowWhite) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Отмена") }
+            }
+        )
     }
 }
 
@@ -1378,12 +1805,14 @@ private fun GitHubSettingsDialog(
     )
 }
 
-private fun loadInitialCatalog(context: android.content.Context, cachedJson: String?): List<VideoItem> {
+private fun loadInitialCatalog(context: Context, cachedJson: String?): List<VideoItem> {
     if (!cachedJson.isNullOrBlank()) {
         runCatching { return parseCatalogJson(cachedJson) }
     }
-    val raw = context.assets.open("catalog.json").bufferedReader().use { it.readText() }
-    return parseCatalogJson(raw)
+    return runCatching {
+        val raw = context.assets.open("catalog.json").bufferedReader().use { it.readText() }
+        parseCatalogJson(raw)
+    }.getOrDefault(emptyList())
 }
 
 private fun parseCatalogJson(raw: String): List<VideoItem> {
@@ -1501,14 +1930,43 @@ private fun updateCatalogInGitHub(
 }
 
 @Composable
-fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
+fun PlayerScreen(
+    item: VideoItem,
+    isWatched: Boolean,
+    nextEpisode: VideoItem? = null,
+    onNextEpisode: (VideoItem) -> Unit = {},
+    onBack: () -> Unit,
+    onToggleWatched: () -> Unit
+) {
     val context = LocalContext.current
     var reloadKey by remember(item.id, item.rutubeUrl) { mutableIntStateOf(0) }
     var adblockEnabled by remember { mutableStateOf(true) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+    fun exitFullscreen() {
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        customFullscreenView = null
+    }
+
+    // Управление системными панелями (status/navigation bar) в полноэкранном режиме
+    DisposableEffect(customFullscreenView) {
+        val window = (context as? Activity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        if (customFullscreenView != null) {
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     BackHandler(enabled = customFullscreenView != null) {
-        customFullscreenView = null
+        exitFullscreen()
     }
 
     Box(
@@ -1519,24 +1977,39 @@ fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Button(onClick = onBack) { Text("← Назад", softWrap = false) }
-                Text(
-                    item.title,
-                    color = TextMain,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Button(
+                    onClick = onBack,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) { Text("← Назад", softWrap = false, fontSize = 13.sp) }
+
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        item.title,
+                        color = TextMain,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (item.type == "episode") {
+                        Text(
+                            "${item.seriesTitle} · Сезон ${item.season}, Серия ${item.episode}",
+                            color = Gold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
             if (item.description.isNotBlank()) {
@@ -1552,14 +2025,35 @@ fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
             ) {
-                if (item.type == "episode") {
+                Button(
+                    onClick = onToggleWatched,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isWatched) PineGreen else Burgundy,
+                        contentColor = Gold
+                    )
+                ) {
+                    Text(
+                        if (isWatched) "✓ Просмотрено" else "Отметить просмотренным",
+                        softWrap = false,
+                        fontSize = 13.sp
+                    )
+                }
+
+                if (nextEpisode != null) {
                     Button(
-                        onClick = onWatched,
-                        colors = ButtonDefaults.buttonColors(containerColor = Burgundy, contentColor = Gold)
+                        onClick = { onNextEpisode(nextEpisode) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PanelElevated, contentColor = Gold)
                     ) {
-                        Text("Отметить серию просмотренной", softWrap = false, fontSize = 13.sp)
+                        Text(
+                            "Следующая серия (С${nextEpisode.season}·${nextEpisode.episode}) →",
+                            softWrap = false,
+                            fontSize = 13.sp
+                        )
                     }
                 }
+
                 Button(
                     onClick = {
                         adblockEnabled = !adblockEnabled
@@ -1578,12 +2072,14 @@ fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+
                 OutlinedButton(
                     onClick = { reloadKey++ },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text("↻ Перезагрузить плеер", color = Gold, softWrap = false, fontSize = 13.sp)
+                    Text("↻ Перезагрузить", color = Gold, softWrap = false, fontSize = 13.sp)
                 }
+
                 if (item.rutubeUrl.isNotBlank()) {
                     OutlinedButton(
                         onClick = {
@@ -1615,8 +2111,15 @@ fun PlayerScreen(item: VideoItem, onBack: () -> Unit, onWatched: () -> Unit) {
                     url = item.rutubeUrl,
                     adblockEnabled = adblockEnabled,
                     reloadKey = reloadKey,
-                    onShowCustomView = { view -> customFullscreenView = view },
-                    onHideCustomView = { customFullscreenView = null },
+                    onShowCustomView = { view, callback ->
+                        customViewCallback?.onCustomViewHidden()
+                        customFullscreenView = view
+                        customViewCallback = callback
+                    },
+                    onHideCustomView = {
+                        customFullscreenView = null
+                        customViewCallback = null
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -1657,11 +2160,39 @@ fun RutubeWebPlayer(
     url: String,
     adblockEnabled: Boolean = true,
     reloadKey: Int = 0,
-    onShowCustomView: (View) -> Unit = {},
+    onShowCustomView: (View, WebChromeClient.CustomViewCallback?) -> Unit = { _, _ -> },
     onHideCustomView: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val embed = remember(url) { toRutubeEmbed(url) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    // Остановка звука и JS при сворачивании приложения и корректная очистка при закрытии плеера
+    DisposableEffect(lifecycleOwner, webViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> webViewRef?.onPause()
+                Lifecycle.Event.ON_RESUME -> webViewRef?.onResume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
 
     AndroidView(
         modifier = modifier.clip(RoundedCornerShape(8.dp)),
@@ -1715,7 +2246,7 @@ fun RutubeWebPlayer(
                 webChromeClient = object : WebChromeClient() {
                     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                         if (view != null) {
-                            onShowCustomView(view)
+                            onShowCustomView(view, callback)
                         }
                     }
 
@@ -1723,21 +2254,26 @@ fun RutubeWebPlayer(
                         onHideCustomView()
                     }
                 }
+                webViewRef = this
             }
         },
         update = { webView ->
             webView.tag = adblockEnabled
-            if (embed == null) {
-                webView.loadDataWithBaseURL(
-                    "https://rutube.ru",
-                    "<html><body style='background:#10090c;color:#f7ede8;font:20px sans-serif;padding:24px'>Некорректная ссылка RUTUBE</body></html>",
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-            } else {
-                val extraHeaders = mapOf("Referer" to "https://rutube.ru/")
-                webView.loadUrl(embed, extraHeaders)
+            val loadSignature = "$embed|$reloadKey|$adblockEnabled"
+            if (webView.getTag(R.id.player_load_sig_tag) != loadSignature) {
+                webView.setTag(R.id.player_load_sig_tag, loadSignature)
+                if (embed == null) {
+                    webView.loadDataWithBaseURL(
+                        "https://rutube.ru",
+                        "<html><body style='background:#10090c;color:#f7ede8;font:20px sans-serif;padding:24px'>Некорректная ссылка RUTUBE</body></html>",
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
+                } else {
+                    val extraHeaders = mapOf("Referer" to "https://rutube.ru/")
+                    webView.loadUrl(embed, extraHeaders)
+                }
             }
         }
     )
